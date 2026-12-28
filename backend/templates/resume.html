@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{ resume.contact.name }} - Resume</title>
+  <style>
+    @page {
+      size: A4 portrait;
+      margin: {{ style.margin_v_mm }}mm {{ style.margin_h_mm }}mm;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #FFFFFF;
+      color: #000000;
+      font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+      font-size: {{ style.base_pt }}pt;
+      line-height: {{ style.line_height }};
+    }
+
+    a {
+      color: #000000;
+      text-decoration: underline;
+    }
+
+    header {
+      margin-bottom: {{ style.section_gap_pt }}pt;
+      padding-bottom: 6pt;
+      border-bottom: 1.5pt solid #000000;
+    }
+
+    h1 {
+      margin: 0 0 2pt 0;
+      font-size: {{ style.name_pt }}pt;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+    }
+
+    .headline {
+      margin: 0 0 4pt 0;
+      font-size: {{ style.base_pt + 0.5 }}pt;
+      font-weight: 600;
+    }
+
+    .contact-line {
+      margin: 1pt 0;
+      font-size: {{ style.small_pt }}pt;
+    }
+
+    section {
+      margin-bottom: {{ style.section_gap_pt }}pt;
+    }
+
+    h2 {
+      margin: 0 0 5pt 0;
+      padding-bottom: 2pt;
+      border-bottom: 1pt solid #000000;
+      font-size: {{ style.heading_pt }}pt;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+    }
+
+    p {
+      margin: 0 0 3pt 0;
+    }
+
+    .entry {
+      margin-bottom: {{ style.item_gap_pt }}pt;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+
+    .entry:last-child {
+      margin-bottom: 0;
+    }
+
+    h3 {
+      margin: 0;
+      font-size: {{ style.base_pt + 0.3 }}pt;
+      font-weight: 700;
+    }
+
+    .meta {
+      margin: 1pt 0 3pt 0;
+      font-size: {{ style.small_pt }}pt;
+    }
+
+    ul {
+      margin: 2pt 0 0 0;
+      padding-left: 14pt;
+    }
+
+    li {
+      margin: 0 0 {{ style.bullet_gap_pt }}pt 0;
+    }
+
+    li:last-child {
+      margin-bottom: 0;
+    }
+
+    .skill-row {
+      margin: 0 0 2.5pt 0;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>{{ resume.contact.name }}</h1>
+    {% if resume.contact.headline %}
+      <p class="headline">{{ resume.contact.headline }}</p>
+    {% endif %}
+    <p class="contact-line">
+      {{ resume.contact.location }} | {{ resume.contact.phone }} |
+      <a href="mailto:{{ resume.contact.email }}">{{ resume.contact.email }}</a>
+    </p>
+    {% if resume.links %}
+      <p class="contact-line">
+        {% for link in resume.links -%}
+          <a href="{{ link.url }}">{{ link.label }}</a>{% if not loop.last %} | {% endif %}
+        {%- endfor %}
+      </p>
+    {% endif %}
+  </header>
+
+  {% if resume.summary %}
+  <section>
+    <h2>Summary</h2>
+    <p>{{ resume.summary }}</p>
+  </section>
+  {% endif %}
+
+  {% if resume.skills %}
+  <section>
+    <h2>Technical Skills</h2>
+    {% for group in resume.skills %}
+      <p class="skill-row"><strong>{{ group["category"] }}:</strong> {{ group["items"] | join(", ") }}</p>
+    {% endfor %}
+  </section>
+  {% endif %}
+
+  {% if resume.experience %}
+  <section>
+    <h2>Experience</h2>
+    {% for role in resume.experience %}
+      <div class="entry">
+        <h3>{{ role.title }} | {{ role.company }}</h3>
+        <p class="meta">
+          {{ role.location }} | {{ role.dates }}
+          {% if role.url %} | <a href="{{ role.url }}">Architecture Notes</a>{% endif %}
+        </p>
+        <ul>
+          {% for bullet in role.bullets %}
+            <li>{{ bullet }}</li>
+          {% endfor %}
+        </ul>
+      </div>
+    {% endfor %}
+  </section>
+  {% endif %}
+
+  {% if resume.projects %}
+  <section>
+    <h2>Selected Projects</h2>
+    {% for project in resume.projects %}
+      <div class="entry">
+        <h3>
+          {% if project.url %}
+            <a href="{{ project.url }}">{{ project.name }}</a>
+          {% else %}
+            {{ project.name }}
+          {% endif %}
+          {% if project.tech %} | {{ project.tech }}{% endif %}
+        </h3>
+        {% if project.dates %}
+          <p class="meta">{{ project.dates }}</p>
+        {% endif %}
+        <ul>
+          {% for bullet in project.bullets %}
+            <li>{{ bullet }}</li>
+          {% endfor %}
+        </ul>
+      </div>
+    {% endfor %}
+  </section>
+  {% endif %}
+
+  {% if resume.education %}
+  <section>
+    <h2>Education</h2>
+    {% for edu in resume.education %}
+      <div class="entry">
+        <h3>{{ edu.degree }}</h3>
+        <p class="meta">{{ edu.institution }} | {{ edu.location }} | {{ edu.dates }}</p>
+        {% if edu.details %}
+          <p>{{ edu.details }}</p>
+        {% endif %}
+      </div>
+    {% endfor %}
+  </section>
+  {% endif %}
+
+  {% if resume.certifications %}
+  <section>
+    <h2>Certifications</h2>
+    <ul>
+      {% for cert in resume.certifications %}
+        <li>
+          {% if cert.url %}
+            <a href="{{ cert.url }}">{{ cert.name }}</a>
+          {% else %}
+            {{ cert.name }}
+          {% endif %}
+          ({{ cert.issuer }}, {{ cert.year }})
+        </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+</body>
+</html>

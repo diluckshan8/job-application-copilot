@@ -1,0 +1,17 @@
+{
+  "name": "job-application-copilot",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:extension": "node scripts/build_extension.mjs",
+    "test:standalone": "node scripts/test_standalone.mjs"
+  },
+  "devDependencies": {
+    "@huggingface/transformers": "^3.8.0",
+    "esbuild": "^0.25.0",
+    "jszip": "^3.10.1",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^4.10.38"
+  }
+}

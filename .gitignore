@@ -1,0 +1,34 @@
+# Node build tooling
+node_modules/
+.npm/
+
+# Python virtual environment & caches
+backend/.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Secrets & OAuth credentials (never commit)
+backend/.env
+backend/credentials.json
+backend/token.json
+
+# Local runtime state, personal resume & generated PDFs (never commit personal data)
+backend/data/applications.sqlite
+backend/data/applications.sqlite-shm
+backend/data/applications.sqlite-wal
+backend/data/master_resume.json
+backend/data/master_resume.backup.json
+backend/data/uploads/
+backend/logs/
+backend/output/*.pdf
+JobCopilot.app/
+
+# OS files
+.DS_Store
+
+# Keep example config, starter resume template, and output directory marker
+!backend/.env.example
+!backend/data/master_resume.example.json
+!backend/output/.gitkeep

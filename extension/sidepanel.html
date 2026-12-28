@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Job Application Copilot</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <header class="app-header">
+    <div>
+      <h1>Job Copilot</h1>
+      <p class="subtitle">Local-first standalone ATS copilot</p>
+    </div>
+    <button id="health-pill" type="button" class="pill pill-btn" aria-label="Check or warm AI engine">Checking...</button>
+  </header>
+
+  <main>
+    <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden></div>
+
+    <div id="model-progress-wrap" class="progress-wrap" hidden>
+      <label id="model-progress-label" for="model-progress" class="progress-label">Loading local AI model...</label>
+      <progress id="model-progress" max="100" value="0"></progress>
+    </div>
+
+    <div class="field engine-row">
+      <label for="engine-mode">AI Engine</label>
+      <select id="engine-mode" name="engine_mode">
+        <option value="browser">In-Browser AI (Standalone - No Ollama)</option>
+        <option value="backend">Local FastAPI + Ollama (Optional)</option>
+      </select>
+    </div>
+
+    <details id="profile-details" class="card profile-card">
+      <summary id="profile-summary-line" class="profile-summary">Master Resume: Loading...</summary>
+      <div class="profile-body">
+        <p id="profile-meta" class="profile-meta">Checking active resume profile...</p>
+        <form id="upload-resume-form" novalidate>
+          <div class="field">
+            <label for="resume-file-input">Upload Original Resume (PDF, DOCX, TXT, JSON)</label>
+            <span id="resume-file-hint" class="hint">Auto-extracts roles, bullets, skills, and clickable links locally.</span>
+            <input
+              id="resume-file-input"
+              name="file"
+              type="file"
+              accept=".pdf,.docx,.txt,.md,.json"
+              aria-describedby="resume-file-hint"
+              data-error="resume-file-error"
+              required
+            >
+            <div id="resume-file-error" class="error-msg">
+              <span role="img" aria-label="Error">!</span> Select a PDF, DOCX, TXT, MD, or JSON resume file.
+            </div>
+          </div>
+          <button id="upload-resume-btn" type="submit" class="btn btn-primary btn-full">
+            Upload &amp; Generate Master Resume
+          </button>
+        </form>
+      </div>
+    </details>
+
+    <div class="action-row top-actions">
+      <button id="extract-btn" type="button" class="btn btn-primary">Extract JD</button>
+      <button id="highlight-btn" type="button" class="btn">Highlight Apply Button</button>
+    </div>
+
+    <form id="tailor-form" novalidate>
+      <div class="field">
+        <label for="job-title">Job Title <span aria-hidden="true">*</span></label>
+        <input
+          id="job-title"
+          name="title"
+          type="text"
+          required
+          placeholder="e.g. Senior Backend Engineer"
+          data-error="job-title-error"
+        >
+        <div id="job-title-error" class="error-msg">
+          <span role="img" aria-label="Error">!</span> Enter the job title before tailoring.
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="company-name">Company <span aria-hidden="true">*</span></label>
+        <input
+          id="company-name"
+          name="company"
+          type="text"
+          required
+          placeholder="e.g. Acme Labs"
+          data-error="company-name-error"
+        >
+        <div id="company-name-error" class="error-msg">
+          <span role="img" aria-label="Error">!</span> Enter the company name before tailoring.
+        </div>
+      </div>
+
+      <div class="meta-grid">
+        <div class="field">
+          <label for="apply-type">Apply Type</label>
+          <input id="apply-type" name="apply_type" type="text" readonly value="Not extracted">
+        </div>
+        <div class="field">
+          <label for="source-site">Source</label>
+          <input id="source-site" name="source_site" type="text" readonly value="-">
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="recruiter-email">Detected Recruiter Email</label>
+        <span id="email-hint" class="hint">Format: recruiter@company.com (optional, editable)</span>
+        <input
+          id="recruiter-email"
+          name="recruiter_email"
+          type="email"
+          autocomplete="email"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          aria-describedby="email-hint"
+          data-error="recruiter-email-error"
+          placeholder="hiring@company.com"
+        >
+        <div id="recruiter-email-error" class="error-msg">
+          <span role="img" aria-label="Error">!</span> Enter an email address in the format name@company.com.
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="jd-text">Job Description (manual paste fallback) <span aria-hidden="true">*</span></label>
+        <span id="jd-hint" class="hint">Paste or edit the visible JD if site extraction is incomplete.</span>
+        <textarea
+          id="jd-text"
+          name="jd_text"
+          rows="7"
+          required
+          minlength="30"
+          aria-describedby="jd-hint"
+          data-error="jd-text-error"
+          placeholder="Click Extract JD or paste the job description here..."
+        ></textarea>
+        <div id="jd-text-error" class="error-msg">
+          <span role="img" aria-label="Error">!</span> Provide at least 30 characters of the job description.
+        </div>
+      </div>
+
+      <div class="action-row">
+        <button id="tailor-btn" type="submit" class="btn btn-primary btn-full">
+          Tailor Resume &amp; Cover Letter
+        </button>
+      </div>
+    </form>
+
+    <section id="results-section" class="card" hidden>
+      <div class="section-head">
+        <h2>ATS Score &amp; Tailored Output</h2>
+        <span id="tailoring-mode" class="badge-mono"></span>
+      </div>
+
+      <div class="score-grid">
+        <div class="score-box">
+          <span class="score-label">Before</span>
+          <strong id="ats-before-total" class="score-value">-</strong>
+          <span id="ats-before-detail" class="score-sub"></span>
+        </div>
+        <div class="score-arrow" aria-hidden="true">&rarr;</div>
+        <div class="score-box score-box-after">
+          <span class="score-label">After</span>
+          <strong id="ats-after-total" class="score-value">-</strong>
+          <span id="ats-after-detail" class="score-sub"></span>
+        </div>
+      </div>
+
+      <div id="warnings-box" class="warnings-box" hidden></div>
+
+      <div class="subsection">
+        <h3>Matched Keywords (<span id="matched-count">0</span>)</h3>
+        <div id="matched-keywords" class="chip-list"></div>
+      </div>
+
+      <div class="subsection">
+        <h3>Missing Keywords (<span id="missing-count">0</span>)</h3>
+        <div id="missing-keywords" class="chip-list"></div>
+      </div>
+
+      <div class="subsection">
+        <h3>Generated PDFs &amp; Checks</h3>
+        <div id="pdf-verification" class="verification-list"></div>
+        <div class="pdf-links">
+          <a id="resume-preview-link" class="btn btn-link" href="#" target="_blank" rel="noopener">Preview Resume (2p)</a>
+          <a id="resume-download-link" class="btn btn-link" href="#" target="_blank" rel="noopener">Download</a>
+          <a id="cl-preview-link" class="btn btn-link" href="#" target="_blank" rel="noopener">Preview Cover Letter (1p)</a>
+          <a id="cl-download-link" class="btn btn-link" href="#" target="_blank" rel="noopener">Download</a>
+        </div>
+      </div>
+
+      <div class="action-row">
+        <button id="gmail-draft-btn" type="button" class="btn btn-full">
+          Create Gmail Draft
+        </button>
+      </div>
+      <div id="draft-result" class="draft-result" hidden>
+        <a id="draft-url-link" href="https://mail.google.com/mail/u/0/#drafts" target="_blank" rel="noopener">
+          Open Gmail Draft &rarr;
+        </a>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-head">
+        <h2>Recent Applications</h2>
+        <button id="refresh-history-btn" type="button" class="btn btn-compact">Refresh</button>
+      </div>
+      <ul id="history-list" class="history-list">
+        <li class="muted-item">No applications logged yet.</li>
+      </ul>
+    </section>
+  </main>
+
+  <script type="module" src="sidepanel.js"></script>
+</body>
+</html>

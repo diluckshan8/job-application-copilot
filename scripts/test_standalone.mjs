@@ -1,0 +1,177 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import JSZip from "jszip";
+import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
+
+import { DEFAULT_MASTER_RESUME, summarizeMasterResume } from "../extension/standalone/default_resume.js";
+import {
+  buildDeterministicCoverLetter,
+  computeKeywordCoverage,
+  enforceResumeIntegrity,
+  extractKeywords,
+  resumeToPlainText,
+} from "../extension/standalone/skills_lexicon.js";
+import { buildCoverLetterPdfBytes, buildResumePdfBytes } from "../extension/standalone/pdf_builder.js";
+import { heuristicParseResume, parseDocxArrayBuffer, parsePdfArrayBuffer } from "../extension/standalone/resume_parser.js";
+
+const SAMPLE_JD = `
+Senior Backend & AI Engineer - Acme Cloud Labs (Singapore)
+We build Python microservices with FastAPI, PostgreSQL, Redis, and Kafka.
+Design RAG pipelines using Sentence Transformers, embeddings, and a vector database.
+Deploy with Docker, Kubernetes, Terraform, and GitHub Actions on AWS.
+Experience with Pytest, OAuth2, REST API design, and TypeScript required.
+`;
+
+console.log("1. Testing keyword extraction & anti-fabrication guardrails...");
+const jdKeywords = extractKeywords(SAMPLE_JD);
+const resumeText = resumeToPlainText(DEFAULT_MASTER_RESUME);
+const cov = computeKeywordCoverage(resumeText, jdKeywords);
+assert(cov.matched.includes("Python"));
+assert(cov.matched.includes("FastAPI"));
+assert(cov.matched.includes("PostgreSQL"));
+assert(cov.matched.includes("Kubernetes"));
+
+const enforced = enforceResumeIntegrity(
+  DEFAULT_MASTER_RESUME,
+  {
+    summary: "Senior engineer with Python, FastAPI, and 99% latency drop — seamlessly delivered.",
+    cover_letter:
+      "I am thrilled to apply to Acme Cloud Labs. I spearheaded a 99% boost using Python, FastAPI, PostgreSQL, and Kubernetes with zero fluff.",
+  },
+  jdKeywords,
+  SAMPLE_JD,
+  "Senior Backend & AI Engineer",
+  "Acme Cloud Labs",
+  cov.matched
+);
+assert(enforced.warnings.length >= 2, "Expected warnings rejecting invented 99%");
+assert(!enforced.tailoredResume.summary.includes("99%"));
+assert(!enforced.coverLetterText.includes("99%"));
+assert(!enforced.coverLetterText.includes("—"));
+assert(!enforced.coverLetterText.toLowerCase().includes("thrilled"));
+assert.deepEqual(enforced.tailoredResume.links, DEFAULT_MASTER_RESUME.links);
+console.log("   OK");
+
+console.log("2. Testing pdf-lib strict 2-page resume + 1-page cover letter & pypdf link verification...");
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "jobcopilot-standalone-"));
+const resumeOut = await buildResumePdfBytes(
+  enforced.tailoredResume,
+  "Acme Cloud Labs",
+  "Senior Backend Engineer",
+  2
+);
+assert(resumeOut.verification.page_count === 2, `Expected 2 pages, got ${resumeOut.verification.page_count}`);
+assert(resumeOut.verification.all_links_preserved, "Resume links not all preserved!");
+
+const bloated = structuredClone(DEFAULT_MASTER_RESUME);
+for (let i = 0; i < 16; i += 1) {
+  bloated.experience[0].bullets.push(
+    `Engineered automated distributed check #${i} improving system observability and reliability across AWS EKS clusters.`
+  );
+}
+const bloatedOut = await buildResumePdfBytes(bloated, "Overflow Corp", "Principal Engineer", 2);
+assert(bloatedOut.verification.page_count <= 2, `Bloated resume stayed ${bloatedOut.verification.page_count} pages`);
+assert(bloatedOut.verification.all_links_preserved);
+
+const clOut = await buildCoverLetterPdfBytes(
+  enforced.tailoredResume,
+  "Acme Cloud Labs",
+  "Senior Backend Engineer",
+  buildDeterministicCoverLetter(DEFAULT_MASTER_RESUME, "Acme Cloud Labs", "Senior Backend Engineer", cov.matched),
+  1
+);
+assert(clOut.verification.page_count === 1, `Expected 1 page cover letter, got ${clOut.verification.page_count}`);
+assert(clOut.verification.all_links_preserved);
+
+const resumePdfPath = path.join(tmpDir, "resume.pdf");
+const clPdfPath = path.join(tmpDir, "cover_letter.pdf");
+fs.writeFileSync(resumePdfPath, resumeOut.bytes);
+fs.writeFileSync(clPdfPath, clOut.bytes);
+
+// Cross-check independently using Python pypdf if venv exists.
+const pyBin = path.resolve("backend/.venv/bin/python");
+if (fs.existsSync(pyBin)) {
+  const pyCheck = `
+from pypdf import PdfReader
+for path, expected_pages, must_have in [
+    (${JSON.stringify(resumePdfPath)}, 2, [
+        "mailto:alex.chen@example.com",
+        "https://www.linkedin.com/in/alex-chen-dev",
+        "https://github.com/alexchen-dev",
+        "https://medium.com/@alexchen.dev",
+        "https://alexchen.dev",
+    ]),
+    (${JSON.stringify(clPdfPath)}, 1, [
+        "mailto:alex.chen@example.com",
+        "https://www.linkedin.com/in/alex-chen-dev",
+    ]),
+]:
+    reader = PdfReader(path)
+    assert len(reader.pages) == expected_pages, f"{path}: expected {expected_pages} pages, got {len(reader.pages)}"
+    uris = set()
+    for page in reader.pages:
+        for ref in page.get("/Annots") or []:
+            obj = ref.get_object()
+            if obj.get("/Subtype") == "/Link":
+                action = obj.get("/A")
+                if action:
+                    aobj = action.get_object()
+                    if aobj.get("/URI"):
+                        uris.add(str(aobj["/URI"]).rstrip("/"))
+    for url in must_have:
+        assert url.rstrip("/") in uris, f"Missing URI {url} in {path}; found {uris}"
+print("   Independent pypdf page-count & URI check PASSED.")
+`;
+  console.log(execFileSync(pyBin, ["-c", pyCheck], { encoding: "utf-8" }).trim());
+}
+
+console.log("3. Testing in-browser PDF parser (text + /Link annotations via pdf.js)...");
+const parsedPdf = await parsePdfArrayBuffer(resumeOut.bytes.buffer.slice(resumeOut.bytes.byteOffset, resumeOut.bytes.byteOffset + resumeOut.bytes.byteLength), pdfjsLib);
+const reparsed = heuristicParseResume(parsedPdf.text, parsedPdf.urls);
+const info = summarizeMasterResume(reparsed);
+assert.equal(info.email, "alex.chen@example.com");
+assert(info.links.some((l) => l.url.includes("linkedin.com/in/alex-chen-dev")));
+assert(info.links.some((l) => l.url.includes("github.com/alexchen-dev")));
+assert(info.links.some((l) => l.url.includes("medium.com/@alexchen.dev")));
+console.log("   OK");
+
+console.log("4. Testing in-browser DOCX parser (XML + hyperlink rels via JSZip)...");
+const zip = new JSZip();
+zip.file(
+  "word/document.xml",
+  `<?xml version="1.0" encoding="UTF-8"?>
+  <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+    <w:body>
+      <w:p><w:r><w:t>Priya Nair</w:t></w:r></w:p>
+      <w:p><w:r><w:t>Senior Platform Engineer | Singapore</w:t></w:r></w:p>
+      <w:p><w:r><w:t>priya.nair@techmail.sg | +65 9876 5432</w:t></w:r></w:p>
+      <w:p><w:r><w:t>Skills</w:t></w:r></w:p>
+      <w:p><w:r><w:t>Backend: Python, FastAPI, PostgreSQL, Kubernetes</w:t></w:r></w:p>
+      <w:p><w:r><w:t>Experience</w:t></w:r></w:p>
+      <w:p><w:r><w:t>Staff Engineer | LedgerPulse SG | 2022 - Present</w:t></w:r></w:p>
+      <w:p><w:r><w:t>- Built FastAPI services handling 20,000 RPM on PostgreSQL.</w:t></w:r></w:p>
+    </w:body>
+  </w:document>`
+);
+zip.file(
+  "word/_rels/document.xml.rels",
+  `<?xml version="1.0" encoding="UTF-8"?>
+  <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+    <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://www.linkedin.com/in/priya-nair-eng" TargetMode="External"/>
+    <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://github.com/priyanair-dev" TargetMode="External"/>
+  </Relationships>`
+);
+const docxArrayBuf = await zip.generateAsync({ type: "arraybuffer" });
+const parsedDocx = await parseDocxArrayBuffer(docxArrayBuf);
+const docxResume = heuristicParseResume(parsedDocx.text, parsedDocx.urls);
+assert.equal(docxResume.contact.email, "priya.nair@techmail.sg");
+assert(docxResume.links.some((l) => l.url.includes("linkedin.com/in/priya-nair-eng")));
+assert(docxResume.links.some((l) => l.url.includes("github.com/priyanair-dev")));
+assert(docxResume.experience.length >= 1);
+console.log("   OK");
+
+fs.rmSync(tmpDir, { recursive: true, force: true });
+console.log("\nALL STANDALONE EXTENSION TESTS PASSED!");
