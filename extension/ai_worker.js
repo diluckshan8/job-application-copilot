@@ -16,11 +16,121 @@ import {
 } from "./standalone/skills_lexicon.js";
 
 const EMBED_MODEL = "Xenova/all-MiniLM-L6-v2";
-const LLM_MODEL = "onnx-community/Qwen2.5-0.5B-Instruct";
+const LLM_MODEL = "HuggingFaceTB/SmolLM2-135M-Instruct";
+
+const BENIGN_WARN_PATTERNS = [
+  "Unable to determine content-length",
+  "Unknown tokenizer class",
+  "[W:onnxruntime",
+  "onnxruntime:",
+  "An error occurred while opening the browser cache",
+  "Unable to add response to browser cache",
+];
+
+// Filter benign internal library warnings so Chrome's chrome://extensions Errors view stays clean.
+const originalConsoleWarn = console.warn.bind(console);
+console.warn = (...args) => {
+  const combined = args
+    .map((a) => (typeof a === "string" ? a : a?.message || String(a)))
+    .join(" ");
+  if (BENIGN_WARN_PATTERNS.some((pat) => combined.includes(pat))) {
+    return;
+  }
+  originalConsoleWarn(...args);
+};
+
+function createIndexedDbModelCache() {
+  const DB_NAME = "jobcopilot-onnx-cache";
+  const STORE_NAME = "files";
+  let dbPromise = null;
+
+  const openDb = () => {
+    if (dbPromise) return dbPromise;
+    dbPromise = new Promise((resolve, reject) => {
+      try {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(STORE_NAME)) {
+            db.createObjectStore(STORE_NAME);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => {
+          dbPromise = null;
+          reject(req.error);
+        };
+      } catch (err) {
+        dbPromise = null;
+        reject(err);
+      }
+    });
+    return dbPromise;
+  };
+
+  const toKey = (request) =>
+    typeof request === "string" ? request : String(request?.url || request);
+
+  return {
+    async match(request) {
+      try {
+        const db = await openDb();
+        const key = toKey(request);
+        const record = await new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, "readonly");
+          const req = tx.objectStore(STORE_NAME).get(key);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        if (!record?.body) return undefined;
+        const body =
+          record.body instanceof Uint8Array
+            ? record.body
+            : new Uint8Array(record.body);
+        return new Response(body, {
+          status: 200,
+          headers: {
+            "Content-Type": record.contentType || "application/octet-stream",
+            "Content-Length": String(body.byteLength),
+          },
+        });
+      } catch {
+        return undefined;
+      }
+    },
+    async put(request, response) {
+      try {
+        const key = toKey(request);
+        const bytes = new Uint8Array(await response.clone().arrayBuffer());
+        const contentType =
+          response.headers?.get("Content-Type") || "application/octet-stream";
+        const db = await openDb();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, "readwrite");
+          tx.objectStore(STORE_NAME).put(
+            { body: bytes, contentType, updatedAt: Date.now() },
+            key
+          );
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+      } catch {
+        // Swallow quota/IDB errors so inference still proceeds.
+      }
+    },
+  };
+}
 
 env.allowLocalModels = false;
-env.useBrowserCache = true;
+env.useBrowserCache = false;
+if (typeof indexedDB !== "undefined") {
+  env.useCustomCache = true;
+  env.customCache = createIndexedDbModelCache();
+}
 const vendorBase = new URL("./vendor/", self.location.href).href;
+if (env.backends?.onnx) {
+  env.backends.onnx.logLevel = "error";
+}
 if (env.backends?.onnx?.wasm) {
   env.backends.onnx.wasm.wasmPaths = vendorBase;
   // Single-threaded WASM avoids requiring COOP/COEP SharedArrayBuffer headers inside MV3 extensions.
@@ -32,6 +142,8 @@ let llmPromise = null;
 let llmBackendUsed = "wasm";
 let taskQueue = Promise.resolve();
 
+const MIN_WEBGPU_BUFFER_BYTES = 128 * 1024 * 1024;
+
 async function detectGpuCapabilities() {
   if (typeof navigator === "undefined" || !("gpu" in navigator)) {
     return { hasWebGpu: false, supportsF16: false };
@@ -39,6 +151,14 @@ async function detectGpuCapabilities() {
   try {
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter) return { hasWebGpu: false, supportsF16: false };
+    const limits = adapter.limits;
+    const hasRequiredLimits =
+      !limits ||
+      (limits.maxBufferSize >= MIN_WEBGPU_BUFFER_BYTES &&
+        limits.maxStorageBufferBindingSize >= MIN_WEBGPU_BUFFER_BYTES);
+    if (!hasRequiredLimits) {
+      return { hasWebGpu: false, supportsF16: false };
+    }
     return { hasWebGpu: true, supportsF16: adapter.features.has("shader-f16") };
   } catch {
     return { hasWebGpu: false, supportsF16: false };
@@ -71,6 +191,9 @@ async function getEmbedder() {
     device: "wasm",
     dtype: "q8",
     progress_callback: makeProgressCallback("ATS Embeddings (MiniLM)"),
+  }).catch((err) => {
+    embedderPromise = null;
+    throw err;
   });
   return await embedderPromise;
 }
@@ -102,7 +225,10 @@ async function getLlmPipeline() {
     });
     llmBackendUsed = "browser_wasm";
     return pipe;
-  })();
+  })().catch((err) => {
+    llmPromise = null;
+    throw err;
+  });
   return await llmPromise;
 }
 

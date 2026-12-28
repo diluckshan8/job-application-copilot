@@ -20,7 +20,7 @@
 
 ## Key Features
 
-- **100% Standalone In-Browser AI (Default Mode)**: Uses bundled **Transformers.js (ONNX Runtime Web)** inside a dedicated Web Worker with **WebGPU** acceleration (and automatic single-threaded **WebAssembly** fallback). Quantized weights (`Xenova/all-MiniLM-L6-v2` and `onnx-community/Qwen2.5-0.5B-Instruct`) download once on demand and cache persistently in Chrome.
+- **100% Standalone In-Browser AI (Default Mode)**: Uses bundled **Transformers.js (ONNX Runtime Web)** inside a dedicated Web Worker with **WebGPU** acceleration (and automatic single-threaded **WebAssembly** fallback). Quantized weights (`Xenova/all-MiniLM-L6-v2` and `HuggingFaceTB/SmolLM2-135M-Instruct`) download once on demand and cache persistently in Chrome.
 - **Zero Bot-Blocking JD Extraction**: Reads job title, company, description, Apply button type, and recruiter email directly from your already logged-in **LinkedIn**, **Foundit SG**, **JobStreet SG**, or any company careers page (JSON-LD + `<article>` / `<main>` fallback).
 - **Upload Your Original Resume (No Manual JSON Editing)**: Drop in your existing **PDF**, **DOCX**, **TXT**, **MD**, or **JSON** resume in the Side Panel. Parses visible text **and embedded clickable hyperlinks** (`/Link` annotations via `pdf.js`, hyperlink relationships via `JSZip`) straight into your local profile.
 - **Strict 2-Page Monochrome ATS PDFs with Clickable Links**: Generates single-column A4 resume PDFs (**strictly <= 2 pages**) and cover letters (**1 page**) via `pdf-lib` with progressive spacing tightening, trailing-bullet overflow protection, and verified clickable `/Link` `/URI` annotations.
@@ -45,9 +45,9 @@ flowchart TB
         Parser["In-Browser Resume Parser (pdf.js + JSZip: PDF/DOCX Text & Hyperlinks)"]
         Worker["Web Worker AI Engine (Transformers.js WebGPU / WASM)"]
         Embed["all-MiniLM-L6-v2 ONNX (Chunked Semantic + Keyword ATS Scorer)"]
-        LLM["Qwen2.5-0.5B-Instruct ONNX (Grounded Rewriter + Fact Guardrails)"]
+        LLM["SmolLM2-135M-Instruct ONNX (Grounded Rewriter + Fact Guardrails)"]
         PDF["pdf-lib Renderer (Strict 2-Page Resume + 1-Page Cover Letter + /Link URIs)"]
-        Store["chrome.storage.local + Cache API (Cached Weights, Profile & History)"]
+        Store["chrome.storage.local + IndexedDB (Cached Weights, Profile & History)"]
         GmailWeb["Gmail Compose Prefill + Dual PDF Download"]
 
         UI --> Parser --> Store
@@ -158,7 +158,7 @@ For Gmail API Drafts:
 ## Privacy & Security
 
 - All resume parsing, ATS scoring, LLM inference, PDF generation, and history storage run locally on your machine.
-- The extension only connects to `https://huggingface.co` / `*.hf.co` on first demand to download quantized ONNX model files into Chrome's browser cache.
+- The extension only connects to `https://huggingface.co` / `*.hf.co` on first demand to download quantized ONNX model files into Chrome's IndexedDB cache.
 - Secrets and personal artifacts (`.env`, `credentials.json`, `token.json`, `applications.sqlite`, `uploads/`, generated PDFs) are excluded in `.gitignore`.
 
 ---

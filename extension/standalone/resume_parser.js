@@ -584,6 +584,7 @@ export async function parsePdfArrayBuffer(arrayBuffer, pdfjsLib) {
   const loadingTask = pdfjsLib.getDocument({
     data: new Uint8Array(arrayBuffer),
     useSystemFonts: true,
+    isEvalSupported: false,
   });
   const pdfDoc = await loadingTask.promise;
   const pageTexts = [];

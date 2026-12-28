@@ -10,6 +10,88 @@ const shimPath = path.join(__dirname, "empty_shim.mjs");
 
 const MAX_FILE_BYTES = 45 * 1024 * 1024; // Keep every vendored file comfortably under GitHub's 100 MB cap.
 
+const PATCHED_READ_RESPONSE = `async function readResponse(response, progress_callback) {
+    /* patched-iterative-readResponse */
+    const contentEncoding = response.headers.get('Content-Encoding');
+    const contentLength = !contentEncoding ? response.headers.get('Content-Length') : null;
+    const total = contentLength ? parseInt(contentLength, 10) || 0 : 0;
+    if (!response.body) {
+        const buf = new Uint8Array(await response.arrayBuffer());
+        if (typeof progress_callback === 'function') {
+            progress_callback({ progress: 100, loaded: buf.byteLength, total: buf.byteLength });
+        }
+        return buf;
+    }
+    const reader = response.body.getReader();
+    if (total > 0) {
+        let buffer = new Uint8Array(total);
+        let loaded = 0;
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const newLoaded = loaded + value.byteLength;
+            if (newLoaded > buffer.byteLength) {
+                const grown = new Uint8Array(Math.max(newLoaded, buffer.byteLength * 2));
+                grown.set(buffer.subarray(0, loaded));
+                buffer = grown;
+            }
+            buffer.set(value, loaded);
+            loaded = newLoaded;
+            if (typeof progress_callback === 'function') {
+                progress_callback({ progress: Math.min(100, (loaded / total) * 100), loaded, total });
+            }
+        }
+        return loaded === buffer.byteLength ? buffer : buffer.subarray(0, loaded);
+    }
+    const chunks = [];
+    let loaded = 0;
+    while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        loaded += value.byteLength;
+        if (typeof progress_callback === 'function') {
+            progress_callback({ progress: 0, loaded, total: loaded });
+        }
+    }
+    const out = new Uint8Array(loaded);
+    let offset = 0;
+    for (const chunk of chunks) {
+        out.set(chunk, offset);
+        offset += chunk.byteLength;
+    }
+    if (typeof progress_callback === 'function') {
+        progress_callback({ progress: 100, loaded, total: loaded });
+    }
+    return out;
+}`;
+
+function sanitizeVendorJsForMv3Csp(filename, code) {
+  let out = code;
+  // Replace globalThis polyfill calls to Function("return this")().
+  out = out.replace(/\bFunction\(["']return this["']\)\(\)/g, "globalThis");
+
+  if (filename === "jszip.js") {
+    out = out.replace(
+      /\bnew\s+Function\(""\+([A-Za-z_$][\w$]*)\)/g,
+      '(()=>{throw new Error("String timer callbacks disabled under MV3 CSP")})'
+    );
+  }
+
+  if (filename === "pdf.mjs" || filename === "pdf.worker.mjs") {
+    out = out.replace(
+      /function isEvalSupported\(\)\{try\{new Function\(""\);return!0\}catch\{return!1\}\}/g,
+      "function isEvalSupported(){return!1}"
+    );
+    out = out.replace(
+      /return\s+new\s+Function\("src","srcOffset","dest","destOffset",[A-Za-z_$][\w$]*\)/g,
+      "return null"
+    );
+  }
+
+  return out;
+}
+
 fs.rmSync(vendorDir, { recursive: true, force: true });
 fs.mkdirSync(vendorDir, { recursive: true });
 
@@ -33,23 +115,30 @@ async function buildBundle(label, stdinContents, outfile, extraOptions = {}) {
   console.log(`Built ${label} -> ${path.relative(rootDir, outfile)}`);
 }
 
-await buildBundle(
-  "transformers.js",
-  "export * from '@huggingface/transformers';",
-  path.join(vendorDir, "transformers.js"),
-  {
-    alias: {
-      sharp: shimPath,
-      "onnxruntime-node": shimPath,
-      fs: shimPath,
-      path: shimPath,
-      url: shimPath,
-    },
-    define: {
-      "process.env.NODE_ENV": '"production"',
-    },
-  }
+// Use the official pure-browser unminified ESM build of @huggingface/transformers so stack traces
+// stay readable (no 176 KB single-line dump) and patch readResponse to be iterative & warning-free.
+const transformersWebSrc = path.join(
+  rootDir,
+  "node_modules",
+  "@huggingface",
+  "transformers",
+  "dist",
+  "transformers.web.js"
 );
+if (!fs.existsSync(transformersWebSrc)) {
+  throw new Error(`Missing transformers.web.js: ${transformersWebSrc}`);
+}
+let transformersCode = fs.readFileSync(transformersWebSrc, "utf8");
+transformersCode = transformersCode.replace(
+  /async function readResponse\(response,\s*progress_callback\)\s*\{[\s\S]*?return buffer;\s*\}/,
+  PATCHED_READ_RESPONSE
+);
+if (!transformersCode.includes("/* patched-iterative-readResponse */")) {
+  throw new Error("Failed to patch readResponse in transformers.web.js");
+}
+const transformersOut = path.join(vendorDir, "transformers.js");
+fs.writeFileSync(transformersOut, sanitizeVendorJsForMv3Csp("transformers.js", transformersCode));
+console.log(`Patched & copied transformers.web.js -> ${path.relative(rootDir, transformersOut)}`);
 
 await buildBundle(
   "pdf-lib",
@@ -57,11 +146,13 @@ await buildBundle(
   path.join(vendorDir, "pdf-lib.js")
 );
 
+const jszipOut = path.join(vendorDir, "jszip.js");
 await buildBundle(
   "jszip",
   "import JSZip from 'jszip'; export default JSZip;",
-  path.join(vendorDir, "jszip.js")
+  jszipOut
 );
+fs.writeFileSync(jszipOut, sanitizeVendorJsForMv3Csp("jszip.js", fs.readFileSync(jszipOut, "utf8")));
 
 // Copy pdfjs-dist ESM runtime + worker.
 const pdfjsBuildDir = path.join(rootDir, "node_modules", "pdfjs-dist", "build");
@@ -73,8 +164,10 @@ for (const [srcName, dstName] of [
   if (!fs.existsSync(src)) {
     throw new Error(`Missing pdfjs-dist asset: ${src}`);
   }
-  fs.copyFileSync(src, path.join(vendorDir, dstName));
-  console.log(`Copied ${srcName} -> extension/vendor/${dstName}`);
+  const dst = path.join(vendorDir, dstName);
+  const sanitized = sanitizeVendorJsForMv3Csp(dstName, fs.readFileSync(src, "utf8"));
+  fs.writeFileSync(dst, sanitized);
+  console.log(`Copied & sanitized ${srcName} -> extension/vendor/${dstName}`);
 }
 
 // Copy minimal required ONNX Runtime Web WASM/MJS files for Transformers.js (single-threaded + JSEP WebGPU).
@@ -112,7 +205,13 @@ for (const name of wantedOrtFiles) {
     console.log(`WARNING: Skipping oversized ${name} (${(stat.size / 1024 / 1024).toFixed(2)} MB > 45 MB limit).`);
     continue;
   }
-  fs.copyFileSync(src, path.join(vendorDir, name));
+  const dst = path.join(vendorDir, name);
+  if (name.endsWith(".mjs") || name.endsWith(".js")) {
+    const sanitized = sanitizeVendorJsForMv3Csp(name, fs.readFileSync(src, "utf8"));
+    fs.writeFileSync(dst, sanitized);
+  } else {
+    fs.copyFileSync(src, dst);
+  }
   totalOrtBytes += stat.size;
   copiedOrtCount += 1;
   console.log(`Copied ${name} -> extension/vendor/${name}`);
@@ -121,6 +220,19 @@ for (const name of wantedOrtFiles) {
 if (copiedOrtCount === 0) {
   throw new Error(`No ONNX runtime WASM files were copied from ${ortDir}.`);
 }
+
+// Verify MV3 CSP cleanliness (zero eval / Function calls across all vendored JS/MJS files).
+for (const entry of fs.readdirSync(vendorDir).sort()) {
+  if (!entry.endsWith(".js") && !entry.endsWith(".mjs")) continue;
+  const content = fs.readFileSync(path.join(vendorDir, entry), "utf8");
+  if (/\beval\s*\(/.test(content)) {
+    throw new Error(`MV3 CSP check failed: found eval( in extension/vendor/${entry}`);
+  }
+  if (/(?:new\s+)?\bFunction\s*\(/.test(content)) {
+    throw new Error(`MV3 CSP check failed: found Function( in extension/vendor/${entry}`);
+  }
+}
+console.log("MV3 CSP scan PASSED (zero eval / Function calls in extension/vendor/*.{js,mjs}).");
 
 // Report final vendor sizes and verify every file < 45 MB.
 console.log("\n=== Vendored Extension Assets ===");

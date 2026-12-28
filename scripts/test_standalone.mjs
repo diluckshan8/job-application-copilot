@@ -173,5 +173,61 @@ assert(docxResume.links.some((l) => l.url.includes("github.com/priyanair-dev")))
 assert(docxResume.experience.length >= 1);
 console.log("   OK");
 
+console.log("5. Verifying vendored assets are MV3 CSP-clean & readable...");
+const vendorDir = path.resolve("extension/vendor");
+const transformersContent = fs.readFileSync(path.join(vendorDir, "transformers.js"), "utf8");
+assert(
+  transformersContent.includes("/* patched-iterative-readResponse */"),
+  "transformers.js missing patched iterative readResponse!"
+);
+const transformersLines = transformersContent.split("\n");
+const maxExecLineLen = transformersLines
+  .filter((l) => !l.startsWith("export {"))
+  .reduce((m, l) => Math.max(m, l.length), 0);
+assert(
+  maxExecLineLen < 5000,
+  `transformers.js has an overly long executable line (${maxExecLineLen} chars)`
+);
+
+// Extract and verify the patched readResponse handles chunked streams without Content-Length & emits 0 warnings.
+const readRespMatch = transformersContent.match(
+  /async function readResponse\(response, progress_callback\) \{[\s\S]*?\n\}/
+);
+assert(readRespMatch, "Could not locate patched readResponse function in transformers.js");
+const patchedReadResponseFn = new Function(`return (${readRespMatch[0]});`)();
+const origWarn = console.warn;
+const capturedWarns = [];
+console.warn = (...args) => capturedWarns.push(args.join(" "));
+try {
+  const part1 = new TextEncoder().encode("hello ");
+  const part2 = new TextEncoder().encode("world!");
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(part1);
+      controller.enqueue(part2);
+      controller.close();
+    },
+  });
+  const fakeResp = new Response(stream, {
+    status: 200,
+    headers: { "Content-Encoding": "gzip" },
+  });
+  const progressEvents = [];
+  const bytes = await patchedReadResponseFn(fakeResp, (e) => progressEvents.push(e));
+  assert.equal(new TextDecoder().decode(bytes), "hello world!");
+  assert.equal(capturedWarns.length, 0, `readResponse emitted warnings: ${capturedWarns.join("; ")}`);
+  assert(progressEvents.some((e) => e.progress === 100), "Expected final 100% progress event");
+} finally {
+  console.warn = origWarn;
+}
+
+for (const entry of fs.readdirSync(vendorDir).sort()) {
+  if (!entry.endsWith(".js") && !entry.endsWith(".mjs")) continue;
+  const content = fs.readFileSync(path.join(vendorDir, entry), "utf8");
+  assert(!/\beval\s*\(/.test(content), `Found eval( in extension/vendor/${entry}`);
+  assert(!/(?:new\s+)?\bFunction\s*\(/.test(content), `Found Function( in extension/vendor/${entry}`);
+}
+console.log(`   OK (max executable transformers.js line length: ${maxExecLineLen} chars; readResponse 0 warnings)`);
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
 console.log("\nALL STANDALONE EXTENSION TESTS PASSED!");
