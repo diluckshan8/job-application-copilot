@@ -5,7 +5,7 @@
   <title>{{ resume.contact.name }} - Resume</title>
   <style>
     @page {
-      size: A4 portrait;
+      size: {{ fmt.page_size }} portrait;
       margin: {{ style.margin_v_mm }}mm {{ style.margin_h_mm }}mm;
     }
 
@@ -18,20 +18,25 @@
       padding: 0;
       background: #FFFFFF;
       color: #000000;
-      font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+      font-family: {% if fmt.font_family == "serif" %}"Garamond", "Times New Roman", Georgia, Times, serif{% else %}"Helvetica Neue", Helvetica, Arial, sans-serif{% endif %};
       font-size: {{ style.base_pt }}pt;
       line-height: {{ style.line_height }};
     }
 
     a {
       color: #000000;
-      text-decoration: underline;
+      text-decoration: {% if fmt.link_underline %}underline{% else %}none{% endif %};
     }
 
     header {
       margin-bottom: {{ style.section_gap_pt }}pt;
+      {% if fmt.header_align == "center" %}
+      text-align: center;
+      {% endif %}
+      {% if fmt.header_divider %}
       padding-bottom: 6pt;
       border-bottom: 1.5pt solid #000000;
+      {% endif %}
     }
 
     h1 {
@@ -60,10 +65,10 @@
     h2 {
       margin: 0 0 5pt 0;
       padding-bottom: 2pt;
-      border-bottom: 1pt solid #000000;
+      border-bottom: 0.9pt solid #000000;
       font-size: {{ style.heading_pt }}pt;
       font-weight: 700;
-      letter-spacing: 0.05em;
+      letter-spacing: 0.04em;
       text-transform: uppercase;
     }
 
@@ -81,9 +86,25 @@
       margin-bottom: 0;
     }
 
+    .row-split {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 10pt;
+    }
+
+    .row-split-bold {
+      font-weight: 700;
+    }
+
+    .row-right {
+      white-space: nowrap;
+      text-align: right;
+    }
+
     h3 {
       margin: 0;
-      font-size: {{ style.base_pt + 0.3 }}pt;
+      font-size: {{ style.base_pt + 0.2 }}pt;
       font-weight: 700;
     }
 
@@ -106,7 +127,7 @@
     }
 
     .skill-row {
-      margin: 0 0 2.5pt 0;
+      margin: 0 0 4pt 0;
     }
   </style>
 </head>
@@ -117,8 +138,18 @@
       <p class="headline">{{ resume.contact.headline }}</p>
     {% endif %}
     <p class="contact-line">
-      {{ resume.contact.location }} | {{ resume.contact.phone }} |
-      <a href="mailto:{{ resume.contact.email }}">{{ resume.contact.email }}</a>
+      {%- set sep = namespace(shown=false) -%}
+      {%- if resume.contact.location -%}{{ resume.contact.location }}{%- set sep.shown = true -%}{%- endif -%}
+      {%- if resume.contact.phone -%}
+        {%- if sep.shown %} | {% endif -%}
+        {{ resume.contact.phone_prefix or "" }}
+        {%- if resume.contact.phone_url -%}<a href="{{ resume.contact.phone_url }}">{{ resume.contact.phone }}</a>{%- else -%}{{ resume.contact.phone }}{%- endif -%}
+        {%- set sep.shown = true -%}
+      {%- endif -%}
+      {%- if resume.contact.email -%}
+        {%- if sep.shown %} | {% endif -%}
+        <a href="mailto:{{ resume.contact.email }}">{{ resume.contact.email }}</a>
+      {%- endif -%}
     </p>
     {% if resume.links %}
       <p class="contact-line">
@@ -131,33 +162,49 @@
 
   {% if resume.summary %}
   <section>
-    <h2>Summary</h2>
+    {% if fmt.show_summary_heading %}
+      <h2>{{ fmt.section_headings.summary }}</h2>
+    {% endif %}
     <p>{{ resume.summary }}</p>
   </section>
   {% endif %}
 
   {% if resume.skills %}
   <section>
-    <h2>Technical Skills</h2>
+    <h2>{{ fmt.section_headings.skills }}</h2>
     {% for group in resume.skills %}
-      <p class="skill-row"><strong>{{ group["category"] }}:</strong> {{ group["items"] | join(", ") }}</p>
+      <p class="skill-row">
+        <strong>{{ group["category"] }}{{ fmt.skill_colon_style }}</strong>{{ (group["items"] | join(", ")) | linkify_inline(resume.inline_links) }}
+      </p>
     {% endfor %}
   </section>
   {% endif %}
 
   {% if resume.experience %}
   <section>
-    <h2>Experience</h2>
+    <h2>{{ fmt.section_headings.experience }}</h2>
     {% for role in resume.experience %}
       <div class="entry">
-        <h3>{{ role.title }} | {{ role.company }}</h3>
-        <p class="meta">
-          {{ role.location }} | {{ role.dates }}
-          {% if role.url %} | <a href="{{ role.url }}">Architecture Notes</a>{% endif %}
-        </p>
+        {% if fmt.two_column_headers %}
+          <div class="row-split row-split-bold">
+            <span>{% if role.url %}<a href="{{ role.url }}">{{ role.company }}</a>{% else %}{{ role.company }}{% endif %}</span>
+            <span class="row-right">{{ role.location }}</span>
+          </div>
+          <div class="row-split meta">
+            <span>{{ role.title }}</span>
+            <span class="row-right">{{ role.dates }}</span>
+          </div>
+        {% else %}
+          <h3>
+            {{ role.title }}{% if role.company %} | {% if role.url %}<a href="{{ role.url }}">{{ role.company }}</a>{% else %}{{ role.company }}{% endif %}{% endif %}
+          </h3>
+          <p class="meta">
+            {{ role.location }}{% if role.location and role.dates %} | {% endif %}{{ role.dates }}
+          </p>
+        {% endif %}
         <ul>
           {% for bullet in role.bullets %}
-            <li>{{ bullet }}</li>
+            <li>{{ bullet | linkify_inline(resume.inline_links) }}</li>
           {% endfor %}
         </ul>
       </div>
@@ -167,7 +214,7 @@
 
   {% if resume.projects %}
   <section>
-    <h2>Selected Projects</h2>
+    <h2>{{ fmt.section_headings.projects }}</h2>
     {% for project in resume.projects %}
       <div class="entry">
         <h3>
@@ -183,7 +230,7 @@
         {% endif %}
         <ul>
           {% for bullet in project.bullets %}
-            <li>{{ bullet }}</li>
+            <li>{{ bullet | linkify_inline(resume.inline_links) }}</li>
           {% endfor %}
         </ul>
       </div>
@@ -193,11 +240,22 @@
 
   {% if resume.education %}
   <section>
-    <h2>Education</h2>
+    <h2>{{ fmt.section_headings.education }}</h2>
     {% for edu in resume.education %}
       <div class="entry">
-        <h3>{{ edu.degree }}</h3>
-        <p class="meta">{{ edu.institution }} | {{ edu.location }} | {{ edu.dates }}</p>
+        {% if fmt.two_column_headers %}
+          <div class="row-split row-split-bold">
+            <span>{{ edu.institution or edu.degree }}</span>
+            <span class="row-right">{{ edu.location }}</span>
+          </div>
+          <div class="row-split meta">
+            <span>{{ edu.degree }}</span>
+            <span class="row-right">{{ edu.dates }}</span>
+          </div>
+        {% else %}
+          <h3>{{ edu.degree }}</h3>
+          <p class="meta">{{ edu.institution }}{% if edu.location %} | {{ edu.location }}{% endif %}{% if edu.dates %} | {{ edu.dates }}{% endif %}</p>
+        {% endif %}
         {% if edu.details %}
           <p>{{ edu.details }}</p>
         {% endif %}
@@ -208,7 +266,7 @@
 
   {% if resume.certifications %}
   <section>
-    <h2>Certifications</h2>
+    <h2>{{ fmt.section_headings.certifications }}</h2>
     <ul>
       {% for cert in resume.certifications %}
         <li>
@@ -217,7 +275,7 @@
           {% else %}
             {{ cert.name }}
           {% endif %}
-          ({{ cert.issuer }}, {{ cert.year }})
+          {% if cert.issuer or cert.year %}({{ cert.issuer }}{% if cert.issuer and cert.year %}, {% endif %}{{ cert.year }}){% endif %}
         </li>
       {% endfor %}
     </ul>

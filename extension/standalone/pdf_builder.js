@@ -1,14 +1,17 @@
-// Pure-browser monochrome A4 PDF generator (pdf-lib) enforcing strict 2-page resume & 1-page cover letter
-// with real clickable /Link /URI annotations.
+// Pure-browser monochrome PDF generator (pdf-lib).
+// When the uploaded resume has a captured pdf_layout, preserves the exact original CV format
+// and all clickable hyperlinks; otherwise renders a clean ATS single-column PDF.
 
 import {
-  PDFArray,
   PDFDocument,
-  PDFName,
-  PDFString,
   StandardFonts,
   rgb,
 } from "../vendor/pdf-lib.js";
+import { isUsableLayout, renderLayoutCoverLetter, renderLayoutResume } from "./layout.js";
+import { addLinkAnnotation, normalizeUri, sanitizeSlug, verifyPdfBytes } from "./pdf_common.js";
+import { reorderBulletsForJd } from "./skills_lexicon.js";
+
+export { sanitizeSlug };
 
 const A4_WIDTH = 595.28;
 const A4_HEIGHT = 841.89;
@@ -71,15 +74,6 @@ const COVER_LETTER_PRESETS = [
   { marginV: 32, marginH: 36, baseSize: 9.1, smallSize: 8.2, lineHeight: 1.27 },
 ];
 
-export function sanitizeSlug(text, maxLen = 40) {
-  const slug = String(text || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "");
-  return slug.slice(0, maxLen).replace(/^_+|_+$/g, "") || "document";
-}
-
 // WinAnsi safe replacement so StandardFonts.Helvetica never throws on Unicode dashes/bullets/smart quotes.
 function toWinAnsiSafe(text) {
   return String(text || "")
@@ -118,27 +112,6 @@ function wrapText(text, font, size, maxWidth) {
   return lines;
 }
 
-function addLinkAnnotation(pdfDoc, page, x, y, width, height, url) {
-  const linkAnnot = pdfDoc.context.obj({
-    Type: "Annot",
-    Subtype: "Link",
-    Rect: [x, y, x + width, y + height],
-    Border: [0, 0, 0],
-    A: {
-      Type: "Action",
-      S: "URI",
-      URI: PDFString.of(url),
-    },
-  });
-  const ref = pdfDoc.context.register(linkAnnot);
-  const existing = page.node.lookup(PDFName.of("Annots"));
-  if (existing instanceof PDFArray) {
-    existing.push(ref);
-  } else {
-    page.node.set(PDFName.of("Annots"), pdfDoc.context.obj([ref]));
-  }
-}
-
 function drawLinkedInlineSegments(pdfDoc, page, segments, startX, y, font, size, maxWidth) {
   let x = startX;
   let currentY = y;
@@ -166,69 +139,49 @@ function drawLinkedInlineSegments(pdfDoc, page, segments, startX, y, font, size,
   return currentY - lineAdvance;
 }
 
+function dedupeLinkList(urls) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of urls) {
+    const u = String(raw || "").trim();
+    if (!u) continue;
+    const norm = normalizeUri(u).toLowerCase();
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(u);
+  }
+  return out;
+}
+
 function collectExpectedResumeLinks(resume) {
   const urls = [];
+  if (resume?.contact?.phone_url) urls.push(resume.contact.phone_url);
   const email = String(resume?.contact?.email || "").trim();
   if (email) urls.push(`mailto:${email}`);
   for (const link of resume?.links || []) {
-    if (link?.url) urls.push(String(link.url).trim());
+    if (link?.url) urls.push(link.url);
   }
   for (const role of resume?.experience || []) {
-    if (role?.url) urls.push(String(role.url).trim());
+    if (role?.url) urls.push(role.url);
   }
   for (const proj of resume?.projects || []) {
-    if (proj?.url) urls.push(String(proj.url).trim());
+    if (proj?.url) urls.push(proj.url);
   }
   for (const cert of resume?.certifications || []) {
-    if (cert?.url) urls.push(String(cert.url).trim());
+    if (cert?.url) urls.push(cert.url);
   }
-  return [...new Set(urls)];
+  return dedupeLinkList(urls);
 }
 
 function collectExpectedCoverLetterLinks(resume) {
   const urls = [];
+  if (resume?.contact?.phone_url) urls.push(resume.contact.phone_url);
   const email = String(resume?.contact?.email || "").trim();
   if (email) urls.push(`mailto:${email}`);
   for (const link of resume?.links || []) {
-    if (link?.url) urls.push(String(link.url).trim());
+    if (link?.url) urls.push(link.url);
   }
-  return [...new Set(urls)];
-}
-
-async function verifyPdfBytes(bytes, expectedLinks, maxPages, presetUsed) {
-  const doc = await PDFDocument.load(bytes);
-  const pages = doc.getPages();
-  const foundUris = new Set();
-
-  for (const page of pages) {
-    const annots = page.node.lookup(PDFName.of("Annots"));
-    if (!(annots instanceof PDFArray)) continue;
-    for (let i = 0; i < annots.size(); i += 1) {
-      const annot = annots.lookup(i);
-      if (!annot?.lookup) continue;
-      const subtype = annot.lookup(PDFName.of("Subtype"));
-      if (subtype?.toString() !== "/Link") continue;
-      const action = annot.lookup(PDFName.of("A"));
-      const uriObj = action?.lookup?.(PDFName.of("URI"));
-      if (uriObj) {
-        const uriStr = uriObj.decodeText ? uriObj.decodeText() : String(uriObj);
-        foundUris.add(uriStr.trim().replace(/\/+$/, ""));
-      }
-    }
-  }
-
-  const verifiedLinks = expectedLinks.filter((u) =>
-    foundUris.has(u.trim().replace(/\/+$/, ""))
-  );
-  return {
-    page_count: pages.length,
-    max_pages: maxPages,
-    within_page_limit: pages.length <= maxPages,
-    expected_links: expectedLinks,
-    verified_links: verifiedLinks,
-    all_links_preserved: verifiedLinks.length === expectedLinks.length,
-    css_preset_used: presetUsed,
-  };
+  return dedupeLinkList(urls);
 }
 
 async function renderResumeOnce(resume, style) {
@@ -297,7 +250,11 @@ async function renderResumeOnce(resume, style) {
   if (resume?.contact?.location) contactSegs.push({ text: resume.contact.location });
   if (resume?.contact?.phone) {
     if (contactSegs.length) contactSegs.push({ text: " | " });
-    contactSegs.push({ text: resume.contact.phone });
+    if (resume?.contact?.phone_prefix) contactSegs.push({ text: resume.contact.phone_prefix });
+    contactSegs.push({
+      text: resume.contact.phone,
+      url: resume?.contact?.phone_url || "",
+    });
   }
   if (resume?.contact?.email) {
     if (contactSegs.length) contactSegs.push({ text: " | " });
@@ -405,29 +362,32 @@ async function renderResumeOnce(resume, style) {
   if (resume?.experience?.length) {
     drawSectionHeader("Experience");
     for (const role of resume.experience) {
-      const roleHeader = [role.title, role.company].filter(Boolean).join(" | ");
       ensureSpace(lineStep * 3 + 12);
-      page.drawText(toWinAnsiSafe(roleHeader), {
-        x: style.marginH,
-        y: y - (style.baseSize + 0.3),
-        size: style.baseSize + 0.3,
-        font: bold,
-        color: BLACK,
-      });
-      y -= lineStep;
-
-      const metaSegs = [];
-      const metaParts = [role.location, role.dates].filter(Boolean).join(" | ");
-      if (metaParts) metaSegs.push({ text: metaParts });
-      if (role.url) {
-        if (metaSegs.length) metaSegs.push({ text: " | " });
-        metaSegs.push({ text: "Architecture Notes", url: role.url });
+      const headerSegs = [];
+      if (role.title) headerSegs.push({ text: role.title });
+      if (role.company) {
+        if (headerSegs.length) headerSegs.push({ text: " | " });
+        headerSegs.push({ text: role.company, url: role.url || "" });
+      } else if (role.url && headerSegs.length) {
+        headerSegs[0].url = role.url;
       }
-      if (metaSegs.length) {
+      y = drawLinkedInlineSegments(
+        pdfDoc,
+        page,
+        headerSegs,
+        style.marginH,
+        y - (style.baseSize + 0.3),
+        bold,
+        style.baseSize + 0.3,
+        contentWidth
+      );
+
+      const metaParts = [role.location, role.dates].filter(Boolean).join(" | ");
+      if (metaParts) {
         y = drawLinkedInlineSegments(
           pdfDoc,
           page,
-          metaSegs,
+          [{ text: metaParts }],
           style.marginH,
           y - style.smallSize + 3,
           font,
@@ -610,8 +570,20 @@ function trimOneTrailingBullet(resume) {
   return false;
 }
 
-export async function buildResumePdfBytes(resume, company, title, maxPages = 2) {
+export async function buildResumePdfBytes(resume, company, title, maxPages = 2, options = {}) {
   const filename = `${sanitizeSlug(company)}_${sanitizeSlug(title)}_resume.pdf`;
+
+  if (isUsableLayout(resume?.pdf_layout)) {
+    const jdKeywords = options.jdKeywords || [];
+    const jdText = options.jdText || "";
+    const out = await renderLayoutResume(resume.pdf_layout, {
+      summaryText: resume.summary || "",
+      reorderBullets: jdText ? (texts) => reorderBulletsForJd(texts, jdKeywords, jdText) : null,
+      maxPages,
+    });
+    return { bytes: out.bytes, filename, verification: out.verification };
+  }
+
   const expectedLinks = collectExpectedResumeLinks(resume);
   const working = structuredClone(resume);
 
@@ -644,7 +616,6 @@ export async function buildCoverLetterPdfBytes(
   maxPages = 1
 ) {
   const filename = `${sanitizeSlug(company)}_${sanitizeSlug(title)}_cover_letter.pdf`;
-  const expectedLinks = collectExpectedCoverLetterLinks(resume);
   const paragraphs = String(coverLetterText || "")
     .trim()
     .split(/\n\s*\n/)
@@ -659,6 +630,19 @@ export async function buildCoverLetterPdfBytes(
     month: "long",
     day: "numeric",
   });
+
+  if (isUsableLayout(resume?.pdf_layout)) {
+    const out = await renderLayoutCoverLetter(resume.pdf_layout, {
+      company,
+      title,
+      paragraphs,
+      dateStr,
+      maxPages,
+    });
+    return { bytes: out.bytes, filename, verification: out.verification };
+  }
+
+  const expectedLinks = collectExpectedCoverLetterLinks(resume);
 
   let bytes = null;
   let verification = null;
@@ -687,7 +671,11 @@ export async function buildCoverLetterPdfBytes(
     if (resume?.contact?.location) contactSegs.push({ text: resume.contact.location });
     if (resume?.contact?.phone) {
       if (contactSegs.length) contactSegs.push({ text: " | " });
-      contactSegs.push({ text: resume.contact.phone });
+      if (resume?.contact?.phone_prefix) contactSegs.push({ text: resume.contact.phone_prefix });
+      contactSegs.push({
+        text: resume.contact.phone,
+        url: resume?.contact?.phone_url || "",
+      });
     }
     if (resume?.contact?.email) {
       if (contactSegs.length) contactSegs.push({ text: " | " });

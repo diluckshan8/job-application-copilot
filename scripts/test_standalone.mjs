@@ -229,5 +229,47 @@ for (const entry of fs.readdirSync(vendorDir).sort()) {
 }
 console.log(`   OK (max executable transformers.js line length: ${maxExecLineLen} chars; readResponse 0 warnings)`);
 
+console.log("6. Testing layout-preserving PDF roundtrip (centered serif, phone/company/inline links) & TailorTab branding...");
+const manifest = JSON.parse(fs.readFileSync(path.resolve("extension/manifest.json"), "utf8"));
+assert.equal(manifest.name, "TailorTab");
+for (const iconRel of Object.values(manifest.icons || {})) {
+  assert(fs.existsSync(path.resolve("extension", iconRel)), `Missing icon: ${iconRel}`);
+}
+
+const layoutRoundtrip = await parsePdfArrayBuffer(
+  resumeOut.bytes.buffer.slice(resumeOut.bytes.byteOffset, resumeOut.bytes.byteOffset + resumeOut.bytes.byteLength),
+  pdfjsLib
+);
+assert(layoutRoundtrip.layout, "Expected extractPdfLayout() to return a usable layout");
+const layoutResume = heuristicParseResume(
+  layoutRoundtrip.text,
+  layoutRoundtrip.urls,
+  layoutRoundtrip.linkAnchors,
+  layoutRoundtrip.layout
+);
+assert(layoutResume.pdf_layout, "Expected pdf_layout attached to parsed resume");
+const layoutPdfOut = await buildResumePdfBytes(
+  { ...layoutResume, summary: enforced.tailoredResume.summary },
+  "Acme Cloud Labs",
+  "Senior Backend Engineer",
+  2,
+  { jdKeywords, jdText: SAMPLE_JD }
+);
+assert(layoutPdfOut.verification.within_page_limit, `Layout resume exceeded 2 pages: ${layoutPdfOut.verification.page_count}`);
+assert(layoutPdfOut.verification.all_links_preserved, "Layout resume dropped links!");
+const layoutClOut = await buildCoverLetterPdfBytes(
+  layoutResume,
+  "Acme Cloud Labs",
+  "Senior Backend Engineer",
+  buildDeterministicCoverLetter(layoutResume, "Acme Cloud Labs", "Senior Backend Engineer", cov.matched),
+  1
+);
+assert(layoutClOut.verification.within_page_limit, `Layout cover letter exceeded 1 page: ${layoutClOut.verification.page_count}`);
+assert(layoutClOut.verification.expected_links.length >= 4, `Expected >=4 header links on layout cover letter, got ${layoutClOut.verification.expected_links.length}`);
+assert(layoutClOut.verification.all_links_preserved, "Layout cover letter dropped header links!");
+console.log(
+  `   OK (layout resume: ${layoutPdfOut.verification.page_count}p, ${layoutPdfOut.verification.verified_links.length}/${layoutPdfOut.verification.expected_links.length} links; cover letter: ${layoutClOut.verification.page_count}p, ${layoutClOut.verification.verified_links.length}/${layoutClOut.verification.expected_links.length} links)`
+);
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
 console.log("\nALL STANDALONE EXTENSION TESTS PASSED!");

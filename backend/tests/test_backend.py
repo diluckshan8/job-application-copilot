@@ -506,3 +506,118 @@ def test_ollama_manager_autostart_and_pull_progress(tmp_path: Path) -> None:
         assert status["pull_in_progress"] is False
         assert status["pull_status"] == "ready"
         assert status["pull_percent"] == 100.0
+
+
+def test_format_profile_and_all_links_preserved_in_cv_and_cover_letter(tmp_path: Path) -> None:
+    import pdf_builder
+    import resume_parser
+
+    synthetic = {
+        "contact": {
+            "name": "Jordan Lim",
+            "headline": "",
+            "email": "jordan.lim@example.sg",
+            "phone": "+65 9000 1111",
+            "phone_url": "https://wa.me/6590001111",
+            "phone_prefix": "P: ",
+            "location": "Singapore",
+        },
+        "links": [
+            {"label": "linkedin.com/jordanlim", "url": "https://www.linkedin.com/in/jordan-lim-dev"},
+            {"label": "medium.com/jordanlim", "url": "https://medium.com/@jordanlim"},
+        ],
+        "inline_links": [
+            {"text": "AWS EKS Badge", "url": "https://www.credly.com/badges/demo-eks"},
+        ],
+        "format_profile": {
+            "page_size": "letter",
+            "margin_h_mm": 12.7,
+            "font_family": "serif",
+            "header_align": "center",
+            "header_divider": False,
+            "link_underline": False,
+            "show_summary_heading": False,
+            "two_column_headers": True,
+            "skill_colon_style": " : ",
+            "section_headings": {
+                "skills": "SKILLS",
+                "experience": "WORK EXPERIENCE",
+                "education": "EDUCATION",
+            },
+        },
+        "summary": "Senior engineer with 7 years building Java, Spring Boot, Kafka, and AWS systems.",
+        "skills": [
+            {"category": "Technical Skills", "items": ["Java (17, 21)", "Spring Boot", "Kafka", "AWS"]},
+            {"category": "Certifications", "items": ["AWS EKS Badge"]},
+        ],
+        "experience": [
+            {
+                "company": "MERIDIAN SYSTEMS",
+                "title": "Senior Software Engineer",
+                "location": "Singapore",
+                "dates": "Jan 2023 - Present",
+                "url": "https://meridian.example.com",
+                "bullets": [
+                    "Designed event-driven Java Spring Boot services on AWS EKS.",
+                    "Automated JUnit and Testcontainers CI/CD workflows.",
+                ],
+            }
+        ],
+        "projects": [],
+        "education": [
+            {
+                "institution": "NATIONAL TECH UNIVERSITY",
+                "degree": "BSc in Computer Science",
+                "location": "Singapore",
+                "dates": "2015 - 2019",
+                "details": "Honours project on distributed databases.",
+            }
+        ],
+        "certifications": [],
+    }
+
+    resume_pdf, r_ver = pdf_builder.build_resume_pdf(
+        synthetic, "Acme Corp", "Senior Java Engineer", output_dir=tmp_path
+    )
+    assert r_ver.within_page_limit is True
+    assert r_ver.all_links_preserved is True
+    for expected in (
+        "https://wa.me/6590001111",
+        "mailto:jordan.lim@example.sg",
+        "https://www.linkedin.com/in/jordan-lim-dev",
+        "https://medium.com/@jordanlim",
+        "https://meridian.example.com",
+        "https://www.credly.com/badges/demo-eks",
+    ):
+        assert expected in r_ver.verified_links
+
+    cl_pdf, c_ver = pdf_builder.build_cover_letter_pdf(
+        synthetic,
+        "Acme Corp",
+        "Senior Java Engineer",
+        "I am applying for the Senior Java Engineer role at Acme Corp.\n\nThank you for your time.",
+        output_dir=tmp_path,
+    )
+    assert c_ver.within_page_limit is True
+    assert c_ver.all_links_preserved is True
+    for expected in (
+        "https://wa.me/6590001111",
+        "mailto:jordan.lim@example.sg",
+        "https://www.linkedin.com/in/jordan-lim-dev",
+        "https://medium.com/@jordanlim",
+    ):
+        assert expected in c_ver.verified_links
+
+    # Verify coordinate-aware re-parse preserves format_profile & links without dumping company URLs into header.
+    parsed, _, _ = resume_parser.parse_and_save_master_resume(
+        "jordan.pdf",
+        resume_pdf.read_bytes(),
+        target_path=tmp_path / "master.json",
+        uploads_dir=tmp_path / "uploads",
+    )
+    assert parsed["contact"]["phone_url"] == "https://wa.me/6590001111"
+    assert parsed["format_profile"]["page_size"] == "letter"
+    assert parsed["format_profile"]["header_align"] == "center"
+    assert any(r["url"] == "https://meridian.example.com" for r in parsed["experience"])
+    assert not any(l["url"] == "https://meridian.example.com" for l in parsed["links"])
+

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/cover.png" alt="Job Application Copilot cover" width="860" />
+  <img src="assets/cover.png" alt="TailorTab cover" width="860" />
 </p>
 
 <p align="center">
@@ -10,10 +10,10 @@
   <img alt="Strict 2-Page ATS PDF" src="https://img.shields.io/badge/PDF-Strict%202--Page%20ATS-1f242d?style=flat-square" />
 </p>
 
-<h1 align="center">Job Application Copilot</h1>
+<h1 align="center">TailorTab</h1>
 
 <p align="center">
-  <b>A local-first Chrome Extension (Manifest V3) that runs ATS scoring, resume tailoring, PDF generation, and Apply/Gmail workflows completely inside your browser — zero Ollama, zero Python, and zero backend required.</b>
+  <b>A local-first Chrome Extension (Manifest V3) that tailors your resume and cover letter to the job in your current tab — ATS scoring, original layout &amp; links preserved, strict 2-page PDFs, and Apply/Gmail workflows completely inside your browser. Zero Ollama, zero Python, and zero backend required.</b>
 </p>
 
 ---
@@ -23,10 +23,11 @@
 - **100% Standalone In-Browser AI (Default Mode)**: Uses bundled **Transformers.js (ONNX Runtime Web)** inside a dedicated Web Worker with **WebGPU** acceleration (and automatic single-threaded **WebAssembly** fallback). Quantized weights (`Xenova/all-MiniLM-L6-v2` and `HuggingFaceTB/SmolLM2-135M-Instruct`) download once on demand and cache persistently in Chrome.
 - **Zero Bot-Blocking JD Extraction**: Reads job title, company, description, Apply button type, and recruiter email directly from your already logged-in **LinkedIn**, **Foundit SG**, **JobStreet SG**, or any company careers page (JSON-LD + `<article>` / `<main>` fallback).
 - **Upload Your Original Resume (No Manual JSON Editing)**: Drop in your existing **PDF**, **DOCX**, **TXT**, **MD**, or **JSON** resume in the Side Panel. Parses visible text **and embedded clickable hyperlinks** (`/Link` annotations via `pdf.js`, hyperlink relationships via `JSZip`) straight into your local profile.
-- **Strict 2-Page Monochrome ATS PDFs with Clickable Links**: Generates single-column A4 resume PDFs (**strictly <= 2 pages**) and cover letters (**1 page**) via `pdf-lib` with progressive spacing tightening, trailing-bullet overflow protection, and verified clickable `/Link` `/URI` annotations.
+- **Keeps Your Original Format & Links**: When you upload a PDF resume, TailorTab captures its exact layout (page size, fonts, centered header, section rules, right-aligned dates, bullets) and every clickable hyperlink (phone, email, LinkedIn, Medium, company websites, certificate links) and reproduces them in the tailored resume and cover letter.
+- **Strict 2-Page Monochrome ATS PDFs with Clickable Links**: Generates resume PDFs (**strictly <= 2 pages**) and cover letters (**1 page**) via `pdf-lib` with progressive spacing tightening, trailing-bullet overflow protection, and verified clickable `/Link` `/URI` annotations.
 - **Anti-Hallucination Guardrails**: Never invents companies, degrees, dates, or numeric metrics. Strips em-dashes and AI clichés, reorders skills and bullets by JD relevance, and verifies every numeric token against your source resume.
 - **Human-in-the-Loop Apply & Gmail Draft Flow**: Smoothly scrolls to and highlights the Easy Apply / Quick Apply / Apply button (never auto-submits final forms), or downloads both tailored PDFs and opens a pre-filled **Gmail Compose** tab with zero OAuth setup.
-- **Optional macOS Companion Backend**: Still includes an optional `backend/` FastAPI + Ollama + WeasyPrint + SQLite + Google Gmail API OAuth2 draft server (with `JobCopilot.app` menu bar monitor) selectable from the **AI Engine** dropdown in the Side Panel.
+- **Optional macOS Companion Backend**: Still includes an optional `backend/` FastAPI + Ollama + WeasyPrint + SQLite + Google Gmail API OAuth2 draft server (the macOS companion still installs as `JobCopilot.app` with unchanged identifiers) selectable from the **AI Engine** dropdown in the Side Panel.
 
 ---
 
@@ -116,7 +117,7 @@ job-application-copilot/
 2. Open Chrome and go to `chrome://extensions`.
 3. Enable **Developer mode** (top-right toggle).
 4. Click **Load unpacked** and select the `job-application-copilot/extension` folder.
-5. Pin **Job Application Copilot** in your Chrome toolbar and click its icon to open the Side Panel.
+5. Pin **TailorTab** in your Chrome toolbar and click its icon to open the Side Panel.
 6. Expand **Master Resume**, upload your original **PDF**, **DOCX**, **TXT**, **MD**, or **JSON** resume, and click **Upload & Generate Master Resume**.
 7. Open any job listing on **LinkedIn**, **Foundit SG**, **JobStreet SG**, or a company careers site:
    - Click **Extract JD** (grant host permission if prompted for an external careers domain).
@@ -146,7 +147,7 @@ If you prefer **WeasyPrint** HTML-to-PDF rendering, **Ollama** (`qwen2.5-coder:1
 bash backend/scripts/setup.sh
 ```
 
-This installs Homebrew `pango`, sets up `backend/.venv`, builds `JobCopilot.app` (menu bar status monitor with **Stop Copilot & Ollama (Free RAM)**), and installs the user LaunchAgent (`com.jobcopilot.backend`) on `http://127.0.0.1:8000`. Then switch **AI Engine** in the Side Panel to **Local FastAPI + Ollama (Optional)**.
+This installs Homebrew `pango`, sets up `backend/.venv`, builds `JobCopilot.app` (the macOS companion still installs as `JobCopilot.app` with unchanged identifiers, including the menu bar status monitor with **Stop Copilot & Ollama (Free RAM)**), and installs the user LaunchAgent (`com.jobcopilot.backend`) on `http://127.0.0.1:8000`. Then switch **AI Engine** in the Side Panel to **Local FastAPI + Ollama (Optional)**.
 
 For Gmail API Drafts:
 1. Enable **Gmail API** in Google Cloud Console and configure an OAuth consent screen (`https://www.googleapis.com/auth/gmail.compose`).

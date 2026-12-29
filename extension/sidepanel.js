@@ -720,8 +720,15 @@ el.tailorForm.addEventListener("submit", async (event) => {
       setProgress("", 0, false);
 
       const aiData = workerResp.data;
+      const jdKeywords = [
+        ...(aiData.matched_keywords || []),
+        ...(aiData.missing_keywords || []),
+      ];
       const [resumeOut, clOut] = await Promise.all([
-        buildResumePdfBytes(aiData.tailored_resume, company, title, 2),
+        buildResumePdfBytes(aiData.tailored_resume, company, title, 2, {
+          jdKeywords,
+          jdText,
+        }),
         buildCoverLetterPdfBytes(aiData.tailored_resume, company, title, aiData.cover_letter_text, 1),
       ]);
 

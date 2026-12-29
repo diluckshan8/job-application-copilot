@@ -5,7 +5,7 @@
   <title>{{ resume.contact.name }} - Cover Letter</title>
   <style>
     @page {
-      size: A4 portrait;
+      size: {{ fmt.page_size }} portrait;
       margin: {{ style.margin_v_mm }}mm {{ style.margin_h_mm }}mm;
     }
 
@@ -18,20 +18,25 @@
       padding: 0;
       background: #FFFFFF;
       color: #000000;
-      font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+      font-family: {% if fmt.font_family == "serif" %}"Garamond", "Times New Roman", Georgia, Times, serif{% else %}"Helvetica Neue", Helvetica, Arial, sans-serif{% endif %};
       font-size: {{ style.base_pt }}pt;
       line-height: {{ style.line_height }};
     }
 
     a {
       color: #000000;
-      text-decoration: underline;
+      text-decoration: {% if fmt.link_underline %}underline{% else %}none{% endif %};
     }
 
     header {
       margin-bottom: 18pt;
+      {% if fmt.header_align == "center" %}
+      text-align: center;
+      {% endif %}
+      {% if fmt.header_divider %}
       padding-bottom: 8pt;
       border-bottom: 1.5pt solid #000000;
+      {% endif %}
     }
 
     h1 {
@@ -70,8 +75,18 @@
   <header>
     <h1>{{ resume.contact.name }}</h1>
     <p class="contact-line">
-      {{ resume.contact.location }} | {{ resume.contact.phone }} |
-      <a href="mailto:{{ resume.contact.email }}">{{ resume.contact.email }}</a>
+      {%- set sep = namespace(shown=false) -%}
+      {%- if resume.contact.location -%}{{ resume.contact.location }}{%- set sep.shown = true -%}{%- endif -%}
+      {%- if resume.contact.phone -%}
+        {%- if sep.shown %} | {% endif -%}
+        {{ resume.contact.phone_prefix or "" }}
+        {%- if resume.contact.phone_url -%}<a href="{{ resume.contact.phone_url }}">{{ resume.contact.phone }}</a>{%- else -%}{{ resume.contact.phone }}{%- endif -%}
+        {%- set sep.shown = true -%}
+      {%- endif -%}
+      {%- if resume.contact.email -%}
+        {%- if sep.shown %} | {% endif -%}
+        <a href="mailto:{{ resume.contact.email }}">{{ resume.contact.email }}</a>
+      {%- endif -%}
     </p>
     {% if resume.links %}
       <p class="contact-line">

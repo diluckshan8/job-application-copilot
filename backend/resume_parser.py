@@ -63,27 +63,198 @@ class ResumeParseError(ValueError):
     """Raised when an uploaded resume file is unsupported, oversized, or unreadable."""
 
 
+_SERIF_FONT_RE = re.compile(
+    r"garamond|times|georgia|cambria|palatino|baskerville|serif|minion|caslon|charter|roman",
+    re.IGNORECASE,
+)
+
+
 def _clean_url(url: str) -> str:
     return url.strip().rstrip(".,;:)>]")
 
 
-def _dedupe_urls(urls: list[str]) -> list[str]:
-    seen: set[str] = set()
-    out: list[str] = []
-    for raw in urls:
-        cleaned = _clean_url(raw)
-        if not cleaned:
-            continue
-        key = cleaned.lower().rstrip("/")
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(cleaned)
-    return out
+def _norm_alnum(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
 
 
-def extract_text_and_links(filename: str, raw_bytes: bytes) -> tuple[str, list[str]]:
-    """Extract visible text and embedded clickable hyperlinks from PDF, DOCX, TXT, MD, or JSON."""
+def _split_top_level_items(raw: str) -> list[str]:
+    items: list[str] = []
+    depth = 0
+    buf: list[str] = []
+    for ch in raw:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]" and depth > 0:
+            depth -= 1
+        if depth == 0 and ch in ",|•":
+            item = "".join(buf).strip()
+            if item:
+                items.append(item)
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        items.append(tail)
+    return items
+
+
+def _mult_matrix(m: list[float], n: list[float]) -> list[float]:
+    return [
+        m[0] * n[0] + m[1] * n[2],
+        m[0] * n[1] + m[1] * n[3],
+        m[2] * n[0] + m[3] * n[2],
+        m[2] * n[1] + m[3] * n[3],
+        m[4] * n[0] + m[5] * n[2] + n[4],
+        m[4] * n[1] + m[5] * n[3] + n[5],
+    ]
+
+
+def _extract_pdf_details(raw_bytes: bytes) -> tuple[str, list[str], list[dict[str, str]], dict[str, Any]]:
+    """Extract coordinate-aware text, link-to-anchor bindings, and visual format_profile from PDF."""
+    try:
+        reader = PdfReader(io.BytesIO(raw_bytes))
+    except Exception as exc:
+        raise ResumeParseError(f"Could not read PDF file: {exc}") from exc
+
+    page_w = 595.28
+    page_h = 841.89
+    serif_chars = 0
+    sans_chars = 0
+    all_left_xs: list[float] = []
+    first_line_x: float | None = None
+    urls: list[str] = []
+    raw_anchors: list[dict[str, str]] = []
+    pages_text: list[str] = []
+    has_two_col = False
+
+    for p_idx, page in enumerate(reader.pages):
+        mb = page.mediabox
+        if p_idx == 0:
+            page_w = float(mb.width)
+            page_h = float(mb.height)
+
+        spans: list[dict[str, Any]] = []
+
+        def visitor(text: str, cm: list[float], tm: list[float], font_dict: Any, font_size: float) -> None:
+            nonlocal serif_chars, sans_chars
+            if not text or not text.strip():
+                return
+            m = _mult_matrix(tm, cm)
+            x, y = float(m[4]), float(m[5])
+            eff_sz = abs(float(font_size) * (float(m[3]) or float(m[0]) or 1.0)) or 10.0
+            base_font = str(font_dict.get("/BaseFont", "")) if isinstance(font_dict, dict) else ""
+            cleaned = text.strip()
+            if _SERIF_FONT_RE.search(base_font):
+                serif_chars += len(cleaned)
+            elif base_font:
+                sans_chars += len(cleaned)
+            # Approximate span width using character count * 0.48 * font size for gap detection.
+            est_w = max(4.0, len(cleaned) * eff_sz * 0.46)
+            spans.append({"x": x, "y": y, "w": est_w, "sz": eff_sz, "font": base_font, "text": cleaned})
+
+        try:
+            page.extract_text(visitor_text=visitor)
+        except Exception:
+            spans = []
+
+        # Group spans into horizontal lines and detect large left-to-right column gaps.
+        rows: list[dict[str, Any]] = []
+        for sp in spans:
+            hit = next((r for r in rows if abs(r["y"] - sp["y"]) <= 3.5), None)
+            if hit is not None:
+                hit["items"].append(sp)
+            else:
+                rows.append({"y": sp["y"], "items": [sp]})
+        rows.sort(key=lambda r: -r["y"])
+
+        page_lines: list[str] = []
+        for r_idx, row in enumerate(rows):
+            row["items"].sort(key=lambda s: s["x"])
+            if p_idx == 0 and r_idx == 0 and row["items"]:
+                first_line_x = row["items"][0]["x"]
+            if row["items"]:
+                all_left_xs.append(row["items"][0]["x"])
+            parts: list[str] = []
+            prev_end: float | None = None
+            for sp in row["items"]:
+                if prev_end is not None:
+                    gap = sp["x"] - prev_end
+                    if gap > 28.0 and sp["x"] > page_w * 0.42:
+                        parts.append("\t")
+                        has_two_col = True
+                    else:
+                        parts.append(" ")
+                parts.append(sp["text"])
+                prev_end = sp["x"] + sp["w"]
+            line_str = "".join(parts).strip()
+            if line_str:
+                page_lines.append(line_str)
+
+        if page_lines:
+            pages_text.append("\n".join(page_lines))
+        else:
+            fallback_txt = (page.extract_text() or "").strip()
+            if fallback_txt:
+                pages_text.append(fallback_txt)
+
+        # Match /Link annotations to overlapping visible text spans.
+        annots = page.get("/Annots") or []
+        for annot_ref in annots:
+            try:
+                annot = annot_ref.get_object() if hasattr(annot_ref, "get_object") else annot_ref
+                if not isinstance(annot, dict) or annot.get("/Subtype") != "/Link":
+                    continue
+                action = annot.get("/A")
+                if action is None:
+                    continue
+                action_obj = action.get_object() if hasattr(action, "get_object") else action
+                if not isinstance(action_obj, dict) or not action_obj.get("/URI"):
+                    continue
+                uri = _clean_url(str(action_obj["/URI"]))
+                if not uri:
+                    continue
+                urls.append(uri)
+                rect = annot.get("/Rect")
+                if rect and len(rect) == 4 and spans:
+                    x1, y1, x2, y2 = [float(v) for v in rect]
+                    matched = [
+                        s["text"]
+                        for s in sorted(spans, key=lambda s: (-round(s["y"], 1), s["x"]))
+                        if (y1 - 1.5) <= (s["y"] + s["sz"] * 0.3) <= (y2 + 1.5)
+                        and (x1 - 3.5) <= s["x"] <= (x2 - 0.5)
+                    ]
+                    anchor = " ".join(matched)
+                    anchor = re.sub(r"/\s+", "/", anchor)
+                    anchor = re.sub(r"\s+([,.;:])", r"\1", anchor).strip(" ,;:")
+                    if anchor:
+                        if raw_anchors and raw_anchors[-1]["url"].lower().rstrip("/") == uri.lower().rstrip("/"):
+                            raw_anchors[-1]["text"] = f"{raw_anchors[-1]['text']} {anchor}".strip()
+                        else:
+                            raw_anchors.append({"text": anchor, "url": uri})
+            except Exception:
+                continue
+
+    margin_l_pt = min((x for x in all_left_xs if 12.0 <= x <= 90.0), default=36.0)
+    is_letter = abs(page_w - 612.0) < 10.0 and abs(page_h - 792.0) < 10.0
+    header_centered = first_line_x is not None and first_line_x > margin_l_pt + 28.0
+    format_profile: dict[str, Any] = {
+        "page_size": "letter" if is_letter else "a4",
+        "margin_h_mm": round(max(9.0, min(18.0, margin_l_pt * 25.4 / 72.0)), 1),
+        "font_family": "serif" if serif_chars >= sans_chars and serif_chars > 0 else "sans",
+        "header_align": "center" if header_centered else "left",
+        "header_divider": not header_centered,
+        "link_underline": False,
+        "two_column_headers": has_two_col,
+    }
+    return "\n".join(pages_text), urls, raw_anchors, format_profile
+
+
+def extract_document_details(
+    filename: str,
+    raw_bytes: bytes,
+) -> tuple[str, list[str], list[dict[str, str]], dict[str, Any]]:
+    """Extract text, URLs, anchor-to-URL bindings, and format_profile from PDF, DOCX, TXT, MD, or JSON."""
     if not raw_bytes:
         raise ResumeParseError("Uploaded file is empty.")
     if len(raw_bytes) > MAX_UPLOAD_BYTES:
@@ -96,41 +267,12 @@ def extract_text_and_links(filename: str, raw_bytes: bytes) -> tuple[str, list[s
         )
 
     urls: list[str] = []
+    link_anchors: list[dict[str, str]] = []
+    format_profile: dict[str, Any] = {}
     text = ""
 
     if ext == ".pdf":
-        try:
-            reader = PdfReader(io.BytesIO(raw_bytes))
-        except Exception as exc:
-            raise ResumeParseError(f"Could not read PDF file: {exc}") from exc
-
-        pages_text: list[str] = []
-        for page in reader.pages:
-            try:
-                page_text = page.extract_text() or ""
-            except Exception:
-                page_text = ""
-            if page_text.strip():
-                pages_text.append(page_text)
-
-            annots = page.get("/Annots")
-            if not annots:
-                continue
-            for annot_ref in annots:
-                try:
-                    annot = annot_ref.get_object() if hasattr(annot_ref, "get_object") else annot_ref
-                    if not isinstance(annot, dict) or annot.get("/Subtype") != "/Link":
-                        continue
-                    action = annot.get("/A")
-                    if action is None:
-                        continue
-                    action_obj = action.get_object() if hasattr(action, "get_object") else action
-                    if isinstance(action_obj, dict) and action_obj.get("/URI"):
-                        urls.append(str(action_obj["/URI"]))
-                except Exception:
-                    continue
-        text = "\n".join(pages_text)
-
+        text, urls, link_anchors, format_profile = _extract_pdf_details(raw_bytes)
     elif ext == ".docx":
         try:
             from docx import Document
@@ -156,15 +298,30 @@ def extract_text_and_links(filename: str, raw_bytes: bytes) -> tuple[str, list[s
                 if row_cells:
                     lines.append(" | ".join(row_cells))
 
-        for rel in doc.part.rels.values():
+        rel_map: dict[str, str] = {}
+        for r_id, rel in doc.part.rels.items():
             try:
                 if "hyperlink" in str(rel.reltype).lower() and getattr(rel, "target_ref", None):
-                    urls.append(str(rel.target_ref))
+                    target = str(rel.target_ref)
+                    urls.append(target)
+                    rel_map[r_id] = target
             except Exception:
                 continue
 
-        text = "\n".join(lines)
+        # Capture DOCX hyperlink anchor text via XML.
+        try:
+            ns_r = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+            ns_w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+            for hlink in doc.element.iter(f"{ns_w}hyperlink"):
+                rid = hlink.get(ns_r)
+                if rid and rid in rel_map:
+                    anchor = "".join(t.text or "" for t in hlink.iter(f"{ns_w}t")).strip()
+                    if anchor:
+                        link_anchors.append({"text": anchor, "url": rel_map[rid]})
+        except Exception:
+            pass
 
+        text = "\n".join(lines)
     else:
         text = raw_bytes.decode("utf-8", errors="replace")
 
@@ -174,30 +331,55 @@ def extract_text_and_links(filename: str, raw_bytes: bytes) -> tuple[str, list[s
         raise ResumeParseError(
             "Extracted text was too short to parse. Ensure the file contains selectable text (not a scanned image)."
         )
-    return text, _dedupe_urls(urls)
+    return text, _dedupe_urls(urls), link_anchors, format_profile
 
 
-def _classify_link(url: str) -> tuple[str, str]:
-    """Return (category, display_label) where category is profile|project|cert|email."""
+def extract_text_and_links(filename: str, raw_bytes: bytes) -> tuple[str, list[str]]:
+    """Extract visible text and embedded clickable hyperlinks from PDF, DOCX, TXT, MD, or JSON."""
+    text, urls, _, _ = extract_document_details(filename, raw_bytes)
+    return text, urls
+
+
+def _classify_link(url: str, anchor_text: str = "") -> tuple[str, str]:
+    """Return (category, display_label) where category is phone|email|profile|project|cert|other."""
     lower = url.lower()
     if lower.startswith("mailto:"):
         return "email", "Email"
+    if lower.startswith("tel:") or "wa.me/" in lower or "api.whatsapp.com/" in lower:
+        return "phone", anchor_text or "Phone"
     if "linkedin.com" in lower:
-        return "profile", "LinkedIn"
+        return "profile", anchor_text or "LinkedIn"
     if "github.com" in lower:
-        # Root profile URL has <= 1 path segment (github.com/username)
         path = re.sub(r"^https?://(?:www\.)?github\.com/?", "", lower).strip("/")
         segments = [s for s in path.split("/") if s]
         if len(segments) <= 1:
-            return "profile", "GitHub"
-        return "project", segments[-1]
+            return "profile", anchor_text or "GitHub"
+        return "project", anchor_text or segments[-1]
     if "medium.com" in lower:
-        return "profile", "Medium"
+        return "profile", anchor_text or "Medium"
     if "dev.to" in lower or "substack.com" in lower:
-        return "profile", "Blog"
-    if any(tok in lower for tok in ("credly.com", "coursera.org", "certification", "certificate", "udemy.com")):
-        return "cert", "Certification"
-    return "profile", "Portfolio"
+        return "profile", anchor_text or "Blog"
+    if any(
+        tok in lower
+        for tok in ("credly.com", "coursera.org", "certification", "certificate", "udemy.com", "udemy-certificate")
+    ):
+        return "cert", anchor_text or "Certification"
+    return "other", anchor_text or "Portfolio"
+
+
+def _dedupe_urls(urls: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in urls:
+        cleaned = _clean_url(raw)
+        if not cleaned:
+            continue
+        key = cleaned.lower().rstrip("/")
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(cleaned)
+    return out
 
 
 def _detect_section(line: str) -> str | None:
@@ -218,7 +400,11 @@ def _split_experience_header(header_line: str) -> tuple[str, str]:
     return header_line.strip(), ""
 
 
-def _parse_experience_section(lines: list[str], project_urls: list[str]) -> list[dict[str, Any]]:
+def _parse_experience_section(
+    lines: list[str],
+    anchor_links: list[dict[str, str]],
+    fallback_urls: list[str],
+) -> list[dict[str, Any]]:
     roles: list[dict[str, Any]] = []
     current: dict[str, Any] | None = None
     pending_header: list[str] = []
@@ -229,7 +415,7 @@ def _parse_experience_section(lines: list[str], project_urls: list[str]) -> list
             roles.append(current)
         current = None
 
-    for raw in lines:
+    for idx, raw in enumerate(lines):
         line = raw.strip()
         if not line:
             continue
@@ -239,19 +425,71 @@ def _parse_experience_section(lines: list[str], project_urls: list[str]) -> list
             if not bullet:
                 continue
             if current is None:
-                title, company = ("", "")
+                title, company, location = ("", "", "")
                 if pending_header:
-                    title, company = _split_experience_header(pending_header[0])
+                    first = pending_header[0]
+                    if "\t" in first:
+                        company, location = [p.strip() for p in first.split("\t", 1)]
+                        title = pending_header[1] if len(pending_header) > 1 else "Software Engineer"
+                    else:
+                        title, company = _split_experience_header(first)
                     pending_header = []
                 current = {
                     "company": company or "Company",
                     "title": title or "Software Engineer",
-                    "location": "",
+                    "location": location,
                     "dates": "",
                     "url": "",
                     "bullets": [],
                 }
             current["bullets"].append(bullet)
+            continue
+
+        if "\t" in line:
+            left, right = [p.strip() for p in line.split("\t", 1)]
+            is_date = bool(_DATE_RANGE_RE.search(right) or _SINGLE_YEAR_RE.search(right))
+            if is_date and current is not None and not current.get("dates") and not current.get("bullets"):
+                current["title"] = left or current.get("title", "")
+                current["dates"] = right
+                continue
+            if is_date and pending_header:
+                first = pending_header[0]
+                comp, loc = (
+                    [p.strip() for p in first.split("\t", 1)] if "\t" in first else (first, "")
+                )
+                pending_header = []
+                if current is not None:
+                    _flush()
+                current = {
+                    "company": comp or "Company",
+                    "title": left or "Software Engineer",
+                    "location": loc,
+                    "dates": right,
+                    "url": "",
+                    "bullets": [],
+                }
+                continue
+            if current is not None and current.get("bullets"):
+                _flush()
+            if is_date:
+                title, company = _split_experience_header(left)
+                current = {
+                    "company": company or left or "Company",
+                    "title": title if company else "Software Engineer",
+                    "location": "",
+                    "dates": right,
+                    "url": "",
+                    "bullets": [],
+                }
+            else:
+                current = {
+                    "company": left,
+                    "title": "",
+                    "location": right,
+                    "dates": "",
+                    "url": "",
+                    "bullets": [],
+                }
             continue
 
         date_match = _DATE_RANGE_RE.search(line)
@@ -280,11 +518,23 @@ def _parse_experience_section(lines: list[str], project_urls: list[str]) -> list
             else:
                 if not current.get("dates"):
                     current["dates"] = dates
-                if remainder and not current.get("location"):
+                if remainder and not current.get("title"):
+                    current["title"] = remainder
+                elif remainder and not current.get("location"):
                     current["location"] = remainder
             continue
 
-        # Non-bullet, non-date line: either starts a new role header or adds company/location metadata.
+        # Wrapped continuation line of the active bullet.
+        next_line = lines[idx + 1].strip() if idx + 1 < len(lines) else ""
+        looks_like_header = (
+            "\t" in next_line
+            or bool(_DATE_RANGE_RE.search(next_line))
+            or (len(line) <= 75 and line == line.upper() and bool(re.search(r"[A-Z]{3}", line)))
+        )
+        if current is not None and current.get("bullets") and not looks_like_header:
+            current["bullets"][-1] = f"{current['bullets'][-1]} {line}".strip()
+            continue
+
         if current is not None and current.get("bullets"):
             _flush()
         pending_header.append(line)
@@ -312,15 +562,35 @@ def _parse_experience_section(lines: list[str], project_urls: list[str]) -> list
         }
     _flush()
 
-    if roles and project_urls:
-        for role in roles:
-            role_slug = re.sub(r"[^a-z0-9]", "", role.get("company", "").lower())
-            if not role_slug:
-                continue
-            for purl in project_urls:
-                if role_slug[:6] in re.sub(r"[^a-z0-9]", "", purl.lower()):
-                    role["url"] = purl
-                    break
+    for role in roles:
+        role_slug = _norm_alnum(role.get("company", ""))
+        if not role_slug:
+            continue
+        matched_anchor = next(
+            (
+                a
+                for a in anchor_links
+                if _norm_alnum(a.get("text", ""))
+                and (
+                    _norm_alnum(a.get("text", "")) == role_slug
+                    or (
+                        len(_norm_alnum(a.get("text", ""))) >= 5
+                        and (
+                            role_slug in _norm_alnum(a.get("text", ""))
+                            or _norm_alnum(a.get("text", "")) in role_slug
+                        )
+                    )
+                )
+            ),
+            None,
+        )
+        if matched_anchor:
+            role["url"] = matched_anchor["url"]
+            continue
+        for purl in fallback_urls:
+            if role_slug[:6] in _norm_alnum(purl):
+                role["url"] = purl
+                break
     return roles
 
 
@@ -374,18 +644,40 @@ def _parse_projects_section(lines: list[str], project_urls: list[str]) -> list[d
 
 
 def _parse_skills_section(lines: list[str], full_text: str) -> list[dict[str, Any]]:
-    groups: list[dict[str, Any]] = []
+    merged: list[str] = []
     for raw in lines:
         line = _BULLET_PREFIX_RE.sub("", raw.strip())
         if not line:
             continue
-        if ":" in line:
-            cat, rest = line.split(":", 1)
-            items = [i.strip() for i in re.split(r"[,|/•]", rest) if i.strip()]
-            if items:
-                groups.append({"category": cat.strip(), "items": items})
+        colon_idx = line.find(":")
+        prefix = line[:colon_idx].strip() if colon_idx > 0 else ""
+        is_new_cat = (
+            colon_idx > 0
+            and 2 <= len(prefix) <= 38
+            and "," not in prefix
+            and len(prefix.split()) <= 5
+        )
+        if is_new_cat or not merged:
+            merged.append(line)
         else:
-            items = [i.strip() for i in re.split(r"[,|/•]", line) if i.strip()]
+            merged[-1] = f"{merged[-1]} {line}".strip()
+
+    groups: list[dict[str, Any]] = []
+    for line in merged:
+        colon_idx = line.find(":")
+        prefix = line[:colon_idx].strip() if colon_idx > 0 else ""
+        has_cat = (
+            colon_idx > 0
+            and 2 <= len(prefix) <= 38
+            and "," not in prefix
+            and len(prefix.split()) <= 5
+        )
+        if has_cat:
+            items = _split_top_level_items(line[colon_idx + 1 :])
+            if items:
+                groups.append({"category": prefix, "items": items})
+        else:
+            items = _split_top_level_items(line)
             if items:
                 groups.append({"category": "Core Skills", "items": items})
 
@@ -398,39 +690,53 @@ def _parse_skills_section(lines: list[str], full_text: str) -> list[dict[str, An
 
 def _parse_education_section(lines: list[str]) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
-    cleaned = [l.strip() for l in lines if l.strip()]
-    if not cleaned:
-        return entries
+    current: dict[str, str] | None = None
 
-    buffer: list[str] = []
-    for line in cleaned:
-        buffer.append(line)
-        if len(buffer) == 3 or _DATE_RANGE_RE.search(line) or (len(buffer) == 2 and _SINGLE_YEAR_RE.search(line)):
-            degree = buffer[0]
-            rest = " | ".join(buffer[1:])
-            date_m = _DATE_RANGE_RE.search(rest) or _SINGLE_YEAR_RE.search(rest)
-            dates = date_m.group(0) if date_m else ""
-            institution = rest.replace(dates, "").strip(" |,-–—")
-            entries.append(
-                {
-                    "degree": degree,
-                    "institution": institution or degree,
-                    "location": "",
-                    "dates": dates,
-                    "details": "",
-                }
-            )
-            buffer = []
-    if buffer:
-        entries.append(
-            {
-                "degree": buffer[0],
-                "institution": buffer[1] if len(buffer) > 1 else "",
-                "location": "",
-                "dates": "",
-                "details": " ".join(buffer[2:]) if len(buffer) > 2 else "",
-            }
-        )
+    def _flush() -> None:
+        nonlocal current
+        if current and (current.get("degree") or current.get("institution")):
+            entries.append(current)
+        current = None
+
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        if "\t" in line:
+            left, right = [p.strip() for p in line.split("\t", 1)]
+            is_date = bool(_DATE_RANGE_RE.search(right) or _SINGLE_YEAR_RE.search(right))
+            if is_date and current is not None and not current.get("degree"):
+                current["degree"] = left
+                current["dates"] = right
+            else:
+                _flush()
+                if is_date:
+                    current = {"degree": left, "institution": "", "location": "", "dates": right, "details": ""}
+                else:
+                    current = {"degree": "", "institution": left, "location": right, "dates": "", "details": ""}
+            continue
+
+        if current is not None and current.get("degree"):
+            current["details"] = f"{current['details']} {line}".strip() if current["details"] else line
+            continue
+        if current is not None and not current.get("degree"):
+            date_m = _DATE_RANGE_RE.search(line) or _SINGLE_YEAR_RE.search(line)
+            if date_m:
+                current["dates"] = date_m.group(0)
+                current["degree"] = line.replace(date_m.group(0), "").strip(" |,-–—")
+            else:
+                current["degree"] = line
+            continue
+
+        date_m = _DATE_RANGE_RE.search(line) or _SINGLE_YEAR_RE.search(line)
+        current = {
+            "degree": line.replace(date_m.group(0), "").strip(" |,-–—") if date_m else line,
+            "institution": "",
+            "location": "",
+            "dates": date_m.group(0) if date_m else "",
+            "details": "",
+        }
+    _flush()
     return entries
 
 
@@ -455,38 +761,62 @@ def _parse_certifications_section(lines: list[str], cert_urls: list[str]) -> lis
     return certs
 
 
-def _heuristic_parse_resume(text: str, urls: list[str]) -> dict[str, Any]:
-    """Deterministically extract ground-truth contact anchors, links, and resume sections."""
+def _heuristic_parse_resume(
+    text: str,
+    urls: list[str],
+    link_anchors: list[dict[str, str]] | None = None,
+    format_profile: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Deterministically extract ground-truth contact anchors, links, sections, and format_profile."""
     lines = [l.rstrip() for l in text.splitlines()]
+    anchors = link_anchors or []
+    anchor_map: dict[str, str] = {}
+    for a in anchors:
+        u = _clean_url(a.get("url", ""))
+        if u:
+            anchor_map.setdefault(u.lower().rstrip("/"), a.get("text", "").strip())
+
+    phone_match = _PHONE_RE.search(text[:800])
+    phone = phone_match.group(0).strip() if phone_match else ""
+    phone_digits = re.sub(r"\D", "", phone)
+    phone_prefix = "P: " if re.search(r"P:\s*\+?\d", text[:500]) else ""
 
     profile_links: list[dict[str, str]] = []
+    other_urls: list[str] = []
     project_urls: list[str] = []
     cert_urls: list[str] = []
     email = ""
+    phone_url = ""
 
     for u in urls:
-        cat, label = _classify_link(u)
+        key = u.lower().rstrip("/")
+        anchor_text = anchor_map.get(key, "")
+        cat, label = _classify_link(u, anchor_text)
+        anchor_digits = re.sub(r"\D", "", anchor_text)
+        if cat == "phone" or (len(phone_digits) >= 7 and anchor_digits == phone_digits):
+            if not phone_url:
+                phone_url = u
+            continue
         if cat == "email":
             if not email:
                 email = re.sub(r"^mailto:", "", u, flags=re.IGNORECASE).split("?")[0].strip()
         elif cat == "profile":
-            # Avoid duplicate profile labels unless URL is distinct portfolio
-            if not any(pl["url"].lower().rstrip("/") == u.lower().rstrip("/") for pl in profile_links):
+            if not any(pl["url"].lower().rstrip("/") == key for pl in profile_links):
                 profile_links.append({"label": label, "url": u})
         elif cat == "project":
             project_urls.append(u)
         elif cat == "cert":
             cert_urls.append(u)
+        else:
+            other_urls.append(u)
 
     if not email:
         email_match = _EMAIL_RE.search(text)
         if email_match:
             email = email_match.group(0)
 
-    phone_match = _PHONE_RE.search(text[:800])
-    phone = phone_match.group(0).strip() if phone_match else ""
-
     sections: dict[str, list[str]] = {k: [] for k in _SECTION_ALIASES}
+    section_headings: dict[str, str] = {}
     header_lines: list[str] = []
     active_section: str | None = None
 
@@ -497,6 +827,7 @@ def _heuristic_parse_resume(text: str, urls: list[str]) -> dict[str, Any]:
         detected = _detect_section(stripped)
         if detected:
             active_section = detected
+            section_headings.setdefault(detected, stripped.rstrip(":|-–—_ ").strip())
             continue
         if active_section is None:
             header_lines.append(stripped)
@@ -507,28 +838,62 @@ def _heuristic_parse_resume(text: str, urls: list[str]) -> dict[str, Any]:
     name = re.sub(r"\s*\|.*$", "", name).strip()[:80]
     headline = ""
     location = ""
-    for line in header_lines[1:4]:
-        if "@" in line or "http" in line.lower():
-            # Try to grab location segment before contact pipe
+    summary_fallback: list[str] = []
+    for line in header_lines[1:]:
+        if "@" in line or re.search(r"https?:|linkedin\.com|medium\.com|github\.com", line, re.IGNORECASE):
             parts = [p.strip() for p in line.split("|") if p.strip()]
             for p in parts:
-                if "@" not in p and "http" not in p.lower() and not _PHONE_RE.search(p) and len(p) <= 45:
+                if (
+                    "@" not in p
+                    and not re.search(r"https?:|linkedin\.|medium\.|github\.", p, re.IGNORECASE)
+                    and not _PHONE_RE.search(p)
+                    and len(p) <= 45
+                ):
                     location = location or p
+            continue
+        if len(line) > 90:
+            summary_fallback.append(line)
             continue
         if not headline and not _PHONE_RE.search(line) and len(line) <= 100:
             headline = line
         elif not location and len(line) <= 50:
             location = line
+        else:
+            summary_fallback.append(line)
 
+    has_summary_heading = "summary" in section_headings
     summary = " ".join(sections["summary"]).strip()
-    if not summary and len(header_lines) > 4:
-        summary = " ".join(header_lines[4:]).strip()
+    if not summary and summary_fallback:
+        summary = " ".join(summary_fallback).strip()
 
     skills = _parse_skills_section(sections["skills"], text)
-    experience = _parse_experience_section(sections["experience"], project_urls)
-    projects = _parse_projects_section(sections["projects"], project_urls)
+    experience = _parse_experience_section(sections["experience"], anchors, other_urls + project_urls)
+    projects = _parse_projects_section(sections["projects"], project_urls + other_urls)
     education = _parse_education_section(sections["education"])
     certifications = _parse_certifications_section(sections["certifications"], cert_urls)
+
+    assigned = {
+        *(l["url"].lower().rstrip("/") for l in profile_links),
+        *(r["url"].lower().rstrip("/") for r in experience if r.get("url")),
+        *(p["url"].lower().rstrip("/") for p in projects if p.get("url")),
+        *([phone_url.lower().rstrip("/")] if phone_url else []),
+    }
+    header_blob = " ".join(header_lines[:4]).lower()
+    for u in other_urls:
+        key = u.lower().rstrip("/")
+        if key in assigned:
+            continue
+        anchor_text = anchor_map.get(key, "")
+        if not anchor_text or anchor_text.lower() in header_blob or u.lower() in header_blob:
+            profile_links.append({"label": anchor_text or "Portfolio", "url": u})
+            assigned.add(key)
+
+    fmt = dict(format_profile or {})
+    fmt.setdefault("show_summary_heading", has_summary_heading)
+    if section_headings:
+        fmt["section_headings"] = section_headings
+    if any(" : " in s for s in sections["skills"]):
+        fmt["skill_colon_style"] = " : "
 
     return {
         "contact": {
@@ -536,9 +901,13 @@ def _heuristic_parse_resume(text: str, urls: list[str]) -> dict[str, Any]:
             "headline": headline,
             "email": email,
             "phone": phone,
+            "phone_url": phone_url,
+            "phone_prefix": phone_prefix,
             "location": location,
         },
         "links": profile_links,
+        "inline_links": anchors,
+        "format_profile": fmt,
         "summary": summary,
         "skills": skills,
         "experience": experience,
@@ -624,6 +993,8 @@ def _normalize_resume_schema(data: dict[str, Any]) -> dict[str, Any]:
         "headline": _normalize_str(raw_contact.get("headline")),
         "email": _normalize_str(raw_contact.get("email")),
         "phone": _normalize_str(raw_contact.get("phone")),
+        "phone_url": _clean_url(_normalize_str(raw_contact.get("phone_url"))) if raw_contact.get("phone_url") else "",
+        "phone_prefix": _normalize_str(raw_contact.get("phone_prefix")),
         "location": _normalize_str(raw_contact.get("location")),
     }
 
@@ -699,9 +1070,17 @@ def _normalize_resume_schema(data: dict[str, Any]) -> dict[str, Any]:
                 }
             )
 
-    return {
+    inline_links: list[dict[str, str]] = []
+    for item in data.get("inline_links", []) if isinstance(data.get("inline_links"), list) else []:
+        if isinstance(item, dict) and item.get("url") and item.get("text"):
+            inline_links.append(
+                {"text": _normalize_str(item["text"]), "url": _clean_url(_normalize_str(item["url"]))}
+            )
+
+    out: dict[str, Any] = {
         "contact": contact,
         "links": links,
+        "inline_links": inline_links,
         "summary": _normalize_str(data.get("summary")),
         "skills": skills,
         "experience": experience,
@@ -709,23 +1088,29 @@ def _normalize_resume_schema(data: dict[str, Any]) -> dict[str, Any]:
         "education": education,
         "certifications": certifications,
     }
+    if isinstance(data.get("format_profile"), dict) and data["format_profile"]:
+        out["format_profile"] = data["format_profile"]
+    return out
 
 
 def _merge_and_validate_resume(
     llm_data: dict[str, Any],
     heuristic_data: dict[str, Any],
 ) -> dict[str, Any]:
-    """Merge LLM output with ground-truth anchors so emails, phones, and links are never dropped."""
+    """Merge LLM output with ground-truth anchors so emails, phones, format, and links are never dropped."""
     merged = _normalize_resume_schema(llm_data)
     heur = _normalize_resume_schema(heuristic_data)
 
-    # Restore contact anchors if missing or hallucinated.
     if heur["contact"]["email"] and (
         not merged["contact"]["email"] or "example.com" in merged["contact"]["email"].lower()
     ):
         merged["contact"]["email"] = heur["contact"]["email"]
     if heur["contact"]["phone"] and not merged["contact"]["phone"]:
         merged["contact"]["phone"] = heur["contact"]["phone"]
+    if heur["contact"].get("phone_url"):
+        merged["contact"]["phone_url"] = heur["contact"]["phone_url"]
+    if heur["contact"].get("phone_prefix"):
+        merged["contact"]["phone_prefix"] = heur["contact"]["phone_prefix"]
     if heur["contact"]["name"] != "Candidate" and (
         not merged["contact"]["name"] or merged["contact"]["name"] == "Candidate"
     ):
@@ -735,13 +1120,13 @@ def _merge_and_validate_resume(
     if heur["contact"]["location"] and not merged["contact"]["location"]:
         merged["contact"]["location"] = heur["contact"]["location"]
 
-    # Always preserve every profile link found deterministically in PDF/DOCX annotations.
-    existing_urls = {l["url"].lower().rstrip("/") for l in merged["links"]}
-    for h_link in heur["links"]:
-        norm = h_link["url"].lower().rstrip("/")
-        if norm not in existing_urls:
-            merged["links"].append(h_link)
-            existing_urls.add(norm)
+    # Prefer exact deterministic profile links & preserve original display labels.
+    if heur["links"]:
+        merged["links"] = heur["links"]
+    if heur.get("inline_links"):
+        merged["inline_links"] = heur["inline_links"]
+    if heur.get("format_profile"):
+        merged["format_profile"] = heur["format_profile"]
 
     if not merged["summary"] and heur["summary"]:
         merged["summary"] = heur["summary"]
@@ -749,6 +1134,16 @@ def _merge_and_validate_resume(
         merged["skills"] = heur["skills"]
     if not merged["experience"] and heur["experience"]:
         merged["experience"] = heur["experience"]
+    else:
+        # Ensure company URLs discovered via PDF coordinates survive onto matching experience roles.
+        for role in merged["experience"]:
+            if role.get("url"):
+                continue
+            r_slug = _norm_alnum(role.get("company", ""))
+            for h_role in heur["experience"]:
+                if h_role.get("url") and _norm_alnum(h_role.get("company", "")) == r_slug:
+                    role["url"] = h_role["url"]
+                    break
     if not merged["projects"] and heur["projects"]:
         merged["projects"] = heur["projects"]
     if not merged["education"] and heur["education"]:
@@ -826,8 +1221,8 @@ def parse_and_save_master_resume(
         structured = _normalize_resume_schema(loaded)
         parser_mode = "json_import"
     else:
-        text, urls = extract_text_and_links(filename, raw_bytes)
-        heuristic = _heuristic_parse_resume(text, urls)
+        text, urls, link_anchors, format_profile = extract_document_details(filename, raw_bytes)
+        heuristic = _heuristic_parse_resume(text, urls, link_anchors, format_profile)
         parser_mode = "deterministic_parser"
 
         status = ollama_manager.get_status()

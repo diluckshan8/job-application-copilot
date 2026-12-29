@@ -165,11 +165,25 @@ export const DEFAULT_MASTER_RESUME = {
 
 export function summarizeMasterResume(resume) {
   const contact = resume?.contact && typeof resume.contact === "object" ? resume.contact : {};
-  const links = Array.isArray(resume?.links)
-    ? resume.links
-        .filter((l) => l && typeof l === "object" && l.url)
-        .map((l) => ({ label: String(l.label || "Link"), url: String(l.url) }))
-    : [];
+  const seenUrl = new Set();
+  const links = [];
+  const pushLink = (label, url) => {
+    const clean = String(url || "").trim();
+    if (!clean) return;
+    const key = clean.toLowerCase().replace(/\/+$/, "");
+    if (seenUrl.has(key)) return;
+    seenUrl.add(key);
+    links.push({ label: String(label || "Link"), url: clean });
+  };
+  if (contact.phone_url) pushLink(contact.phone || "Phone", contact.phone_url);
+  for (const l of Array.isArray(resume?.links) ? resume.links : []) {
+    if (l && typeof l === "object" && l.url) pushLink(l.label, l.url);
+  }
+  for (const a of Array.isArray(resume?.inline_links) ? resume.inline_links : []) {
+    if (a && typeof a === "object" && a.url && !a.url.toLowerCase().startsWith("mailto:")) {
+      pushLink(a.text, a.url);
+    }
+  }
   const skillsCount = Array.isArray(resume?.skills)
     ? resume.skills.reduce(
         (acc, g) => acc + (Array.isArray(g?.items) ? g.items.length : 0),

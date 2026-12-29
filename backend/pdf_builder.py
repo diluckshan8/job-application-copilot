@@ -8,16 +8,98 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from html import escape as html_escape
 from jinja2 import Environment, FileSystemLoader, select_autoescape
+from markupsafe import Markup
 from pypdf import PdfReader
 
 from config import OUTPUT_DIR, TEMPLATES_DIR
 from models import PDFVerification
 
+
+def _linkify_inline(text: str, inline_links: list[dict[str, str]] | None) -> Markup:
+    """Wrap exact anchor phrases from original CV inline_links in safe HTML <a> tags."""
+    raw = str(text or "")
+    if not raw or not inline_links:
+        return Markup(html_escape(raw))
+
+    candidates = sorted(
+        (
+            a
+            for a in inline_links
+            if isinstance(a, dict)
+            and a.get("text")
+            and a.get("url")
+            and not str(a["url"]).lower().startswith("mailto:")
+        ),
+        key=lambda a: len(str(a["text"])),
+        reverse=True,
+    )
+    if not candidates:
+        return Markup(html_escape(raw))
+
+    # Replace matched spans non-overlappingly while HTML-escaping everything safely.
+    lower_raw = raw.lower()
+    matches: list[tuple[int, int, str]] = []
+    used: list[tuple[int, int]] = []
+    for item in candidates:
+        needle = str(item["text"]).strip()
+        if len(needle) < 3:
+            continue
+        start = lower_raw.find(needle.lower())
+        if start < 0:
+            continue
+        end = start + len(needle)
+        if any(not (end <= u0 or start >= u1) for u0, u1 in used):
+            continue
+        used.append((start, end))
+        matches.append((start, end, str(item["url"]).strip()))
+
+    if not matches:
+        return Markup(html_escape(raw))
+
+    matches.sort(key=lambda m: m[0])
+    out: list[str] = []
+    cursor = 0
+    for start, end, url in matches:
+        if start > cursor:
+            out.append(html_escape(raw[cursor:start]))
+        out.append(f'<a href="{html_escape(url, quote=True)}">{html_escape(raw[start:end])}</a>')
+        cursor = end
+    if cursor < len(raw):
+        out.append(html_escape(raw[cursor:]))
+    return Markup("".join(out))
+
+
 _JINJA_ENV = Environment(
     loader=FileSystemLoader(str(TEMPLATES_DIR)),
     autoescape=select_autoescape(["html", "xml"]),
 )
+_JINJA_ENV.filters["linkify_inline"] = _linkify_inline
+
+
+def _resolve_format_profile(resume: dict[str, Any]) -> dict[str, Any]:
+    raw = resume.get("format_profile") if isinstance(resume.get("format_profile"), dict) else {}
+    headings = raw.get("section_headings") if isinstance(raw.get("section_headings"), dict) else {}
+    return {
+        "page_size": "letter" if raw.get("page_size") == "letter" else "A4",
+        "margin_h_mm": float(raw["margin_h_mm"]) if raw.get("margin_h_mm") else None,
+        "font_family": "serif" if raw.get("font_family") == "serif" else "sans",
+        "header_align": "center" if raw.get("header_align") == "center" else "left",
+        "header_divider": bool(raw.get("header_divider", True)),
+        "link_underline": bool(raw.get("link_underline", True)),
+        "show_summary_heading": bool(raw.get("show_summary_heading", True)),
+        "two_column_headers": bool(raw.get("two_column_headers", False)),
+        "skill_colon_style": str(raw.get("skill_colon_style") or ": "),
+        "section_headings": {
+            "summary": headings.get("summary") or "Summary",
+            "skills": headings.get("skills") or "Technical Skills",
+            "experience": headings.get("experience") or "Experience",
+            "projects": headings.get("projects") or "Selected Projects",
+            "education": headings.get("education") or "Education",
+            "certifications": headings.get("certifications") or "Certifications",
+        },
+    }
 
 RESUME_STYLE_PRESETS: list[dict[str, float]] = [
     {
@@ -86,7 +168,10 @@ def sanitize_slug(text: str, max_len: int = 40) -> str:
 def collect_expected_resume_links(resume: dict[str, Any]) -> list[str]:
     """Gather all clickable hyperlinks expected to survive into the rendered resume PDF."""
     urls: list[str] = []
-    email = str(resume.get("contact", {}).get("email", "")).strip()
+    contact = resume.get("contact", {}) if isinstance(resume.get("contact"), dict) else {}
+    if contact.get("phone_url"):
+        urls.append(str(contact["phone_url"]).strip())
+    email = str(contact.get("email", "")).strip()
     if email:
         urls.append(f"mailto:{email}")
     for link in resume.get("links", []):
@@ -102,13 +187,25 @@ def collect_expected_resume_links(resume: dict[str, Any]) -> list[str]:
         if cert.get("url"):
             urls.append(str(cert["url"]).strip())
 
-    # Deduplicate preserving order
+    skills_blob = " ".join(
+        ", ".join(str(i) for i in g.get("items", []))
+        for g in resume.get("skills", [])
+        if isinstance(g, dict)
+    ).lower()
+    for inline in resume.get("inline_links", []) or []:
+        if isinstance(inline, dict) and inline.get("url") and inline.get("text"):
+            if str(inline["text"]).strip().lower() in skills_blob:
+                urls.append(str(inline["url"]).strip())
+
     return list(dict.fromkeys(urls))
 
 
 def collect_expected_cover_letter_links(resume: dict[str, Any]) -> list[str]:
     urls: list[str] = []
-    email = str(resume.get("contact", {}).get("email", "")).strip()
+    contact = resume.get("contact", {}) if isinstance(resume.get("contact"), dict) else {}
+    if contact.get("phone_url"):
+        urls.append(str(contact["phone_url"]).strip())
+    email = str(contact.get("email", "")).strip()
     if email:
         urls.append(f"mailto:{email}")
     for link in resume.get("links", []):
@@ -196,10 +293,14 @@ def build_resume_pdf(
     expected_links = collect_expected_resume_links(resume)
 
     working_resume = copy.deepcopy(resume)
+    fmt = _resolve_format_profile(working_resume)
     verification: PDFVerification | None = None
 
-    for preset_idx, style in enumerate(RESUME_STYLE_PRESETS):
-        html = template.render(resume=working_resume, style=style)
+    for preset_idx, base_style in enumerate(RESUME_STYLE_PRESETS):
+        style = dict(base_style)
+        if fmt["margin_h_mm"] is not None and preset_idx == 0:
+            style["margin_h_mm"] = fmt["margin_h_mm"]
+        html = template.render(resume=working_resume, style=style, fmt=fmt)
         _render_html_to_pdf(html, pdf_path)
         verification = verify_pdf(pdf_path, expected_links, max_pages=max_pages, css_preset_used=preset_idx)
         if verification.within_page_limit:
@@ -210,7 +311,7 @@ def build_resume_pdf(
     while verification is not None and not verification.within_page_limit:
         if not _trim_one_trailing_bullet(working_resume):
             break
-        html = template.render(resume=working_resume, style=tightest_style)
+        html = template.render(resume=working_resume, style=tightest_style, fmt=fmt)
         _render_html_to_pdf(html, pdf_path)
         verification = verify_pdf(
             pdf_path,
@@ -242,6 +343,7 @@ def build_cover_letter_pdf(
         paragraphs = [f"Thank you for considering my application for the {title} role at {company}."]
 
     date_str = date.today().strftime("%B %d, %Y")
+    fmt = _resolve_format_profile(resume)
     verification: PDFVerification | None = None
 
     for preset_idx, style in enumerate(COVER_LETTER_STYLE_PRESETS):
@@ -252,6 +354,7 @@ def build_cover_letter_pdf(
             date_str=date_str,
             paragraphs=paragraphs,
             style=style,
+            fmt=fmt,
         )
         _render_html_to_pdf(html, pdf_path)
         verification = verify_pdf(pdf_path, expected_links, max_pages=max_pages, css_preset_used=preset_idx)
