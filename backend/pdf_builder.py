@@ -110,9 +110,9 @@ SERIF_RESUME_STYLE_PRESETS: list[dict[str, float]] = [
         "margin_v_mm": 12.0,
         "margin_h_mm": 12.7,
         "base_pt": 11.0,
-        "small_pt": 10.6,
+        "small_pt": 11.0,
         "heading_pt": 11.5,
-        "name_pt": 17.5,
+        "name_pt": 17.0,
         "line_height": 1.24,
         "section_gap_pt": 11.0,
         "item_gap_pt": 9.5,
@@ -122,7 +122,7 @@ SERIF_RESUME_STYLE_PRESETS: list[dict[str, float]] = [
         "margin_v_mm": 11.0,
         "margin_h_mm": 12.0,
         "base_pt": 10.5,
-        "small_pt": 10.0,
+        "small_pt": 10.4,
         "heading_pt": 11.0,
         "name_pt": 16.5,
         "line_height": 1.21,
@@ -134,7 +134,7 @@ SERIF_RESUME_STYLE_PRESETS: list[dict[str, float]] = [
         "margin_v_mm": 10.0,
         "margin_h_mm": 11.2,
         "base_pt": 10.0,
-        "small_pt": 9.5,
+        "small_pt": 9.8,
         "heading_pt": 10.5,
         "name_pt": 16.0,
         "line_height": 1.18,
@@ -146,7 +146,7 @@ SERIF_RESUME_STYLE_PRESETS: list[dict[str, float]] = [
         "margin_v_mm": 9.0,
         "margin_h_mm": 10.5,
         "base_pt": 9.4,
-        "small_pt": 8.9,
+        "small_pt": 9.2,
         "heading_pt": 10.0,
         "name_pt": 15.0,
         "line_height": 1.15,
@@ -154,6 +154,12 @@ SERIF_RESUME_STYLE_PRESETS: list[dict[str, float]] = [
         "item_gap_pt": 5.5,
         "bullet_gap_pt": 1.2,
     },
+]
+
+SERIF_COVER_LETTER_STYLE_PRESETS: list[dict[str, float]] = [
+    {"margin_v_mm": 12.0, "margin_h_mm": 12.7, "name_pt": 17.0, "base_pt": 11.0, "small_pt": 11.0, "line_height": 1.34},
+    {"margin_v_mm": 11.0, "margin_h_mm": 12.0, "name_pt": 16.5, "base_pt": 10.4, "small_pt": 10.4, "line_height": 1.28},
+    {"margin_v_mm": 10.0, "margin_h_mm": 11.2, "name_pt": 16.0, "base_pt": 9.8, "small_pt": 9.8, "line_height": 1.22},
 ]
 
 RESUME_STYLE_PRESETS: list[dict[str, float]] = [
@@ -208,9 +214,9 @@ RESUME_STYLE_PRESETS: list[dict[str, float]] = [
 ]
 
 COVER_LETTER_STYLE_PRESETS: list[dict[str, float]] = [
-    {"margin_v_mm": 18.0, "margin_h_mm": 18.0, "base_pt": 10.5, "small_pt": 9.2, "line_height": 1.48},
-    {"margin_v_mm": 14.0, "margin_h_mm": 15.0, "base_pt": 9.8, "small_pt": 8.8, "line_height": 1.38},
-    {"margin_v_mm": 11.0, "margin_h_mm": 13.0, "base_pt": 9.2, "small_pt": 8.4, "line_height": 1.28},
+    {"margin_v_mm": 14.0, "margin_h_mm": 14.5, "name_pt": 17.5, "base_pt": 10.2, "small_pt": 9.2, "line_height": 1.44},
+    {"margin_v_mm": 12.0, "margin_h_mm": 13.0, "name_pt": 16.5, "base_pt": 9.6, "small_pt": 8.8, "line_height": 1.35},
+    {"margin_v_mm": 10.5, "margin_h_mm": 12.0, "name_pt": 15.5, "base_pt": 9.0, "small_pt": 8.4, "line_height": 1.26},
 ]
 
 
@@ -416,9 +422,13 @@ def build_cover_letter_pdf(
 
     date_str = date.today().strftime("%B %d, %Y")
     fmt = _resolve_format_profile(resume)
+    presets = SERIF_COVER_LETTER_STYLE_PRESETS if fmt["font_family"] == "serif" else COVER_LETTER_STYLE_PRESETS
     verification: PDFVerification | None = None
 
-    for preset_idx, style in enumerate(COVER_LETTER_STYLE_PRESETS):
+    for preset_idx, base_style in enumerate(presets):
+        style = dict(base_style)
+        if fmt["margin_h_mm"] is not None and preset_idx == 0:
+            style["margin_h_mm"] = fmt["margin_h_mm"]
         html = template.render(
             resume=resume,
             company=company,

@@ -24,7 +24,14 @@ from config import (
     PUBLIC_BASE_URL,
     UPLOADS_DIR,
 )
-from db import init_db, list_applications, log_application, update_application_status
+from db import (
+    MAX_STORED_APPLICATIONS,
+    init_db,
+    list_applications,
+    log_application,
+    prune_old_applications,
+    update_application_status,
+)
 from gmail_drafter import GmailConfigError, create_gmail_draft
 from models import (
     ApplicationRecord,
@@ -43,13 +50,46 @@ from resume_parser import (
 )
 
 
+def _trim_log_files(logs_dir: Path, max_bytes: int = 256 * 1024) -> None:
+    """Keep backend/ollama log files bounded so disk usage never grows indefinitely."""
+    if not logs_dir.is_dir():
+        return
+    for log_file in logs_dir.glob("*.log"):
+        try:
+            size = log_file.stat().st_size
+            if size > max_bytes:
+                tail = log_file.read_bytes()[-(max_bytes // 2) :]
+                log_file.write_bytes(tail)
+        except OSError:
+            pass
+
+
+def _prune_old_uploads(uploads_dir: Path, keep: int = 1) -> None:
+    """Keep only the latest `keep` uploaded source resume file(s)."""
+    if not uploads_dir.is_dir():
+        return
+    files = sorted(
+        (p for p in uploads_dir.iterdir() if p.is_file()),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for stale in files[keep:]:
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Initialize SQLite DB, folders, and start local Ollama + model pull in the background."""
+    """Initialize SQLite DB, prune old records/files/logs, and start local Ollama in background."""
     init_db()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    prune_old_applications(keep=MAX_STORED_APPLICATIONS, output_dir=OUTPUT_DIR)
+    _prune_old_uploads(UPLOADS_DIR, keep=1)
+    _trim_log_files(LOGS_DIR)
     ollama_manager.startup()
     yield
 
@@ -283,8 +323,10 @@ def create_draft_endpoint(payload: GmailDraftRequest) -> GmailDraftResponse:
 
 
 @app.get("/applications", response_model=list[ApplicationRecord])
-def get_applications(limit: int = Query(default=50, ge=1, le=200)) -> list[ApplicationRecord]:
-    """Return tracked job applications stored in local SQLite."""
+def get_applications(
+    limit: int = Query(default=MAX_STORED_APPLICATIONS, ge=1, le=MAX_STORED_APPLICATIONS),
+) -> list[ApplicationRecord]:
+    """Return tracked job applications stored in local SQLite (last 5 max)."""
     rows = list_applications(limit=limit)
     return [ApplicationRecord(**row) for row in rows]
 

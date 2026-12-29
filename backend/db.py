@@ -7,7 +7,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from config import SQLITE_PATH
+from config import OUTPUT_DIR, SQLITE_PATH
+
+MAX_STORED_APPLICATIONS: int = 5
 
 
 def _connect(db_path: Path = SQLITE_PATH) -> sqlite3.Connection:
@@ -41,6 +43,45 @@ def init_db(db_path: Path = SQLITE_PATH) -> None:
         conn.commit()
 
 
+def prune_old_applications(
+    *,
+    keep: int = MAX_STORED_APPLICATIONS,
+    db_path: Path = SQLITE_PATH,
+    output_dir: Path | None = None,
+) -> None:
+    """Keep only the most recent `keep` applications in SQLite and remove orphaned output PDFs."""
+    keep_n = max(1, int(keep))
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            DELETE FROM applications
+            WHERE id NOT IN (
+                SELECT id FROM applications ORDER BY id DESC LIMIT ?
+            )
+            """,
+            (keep_n,),
+        )
+        kept_rows = conn.execute(
+            "SELECT resume_pdf_path, cover_letter_pdf_path FROM applications ORDER BY id DESC LIMIT ?",
+            (keep_n,),
+        ).fetchall()
+        conn.commit()
+
+    if output_dir is not None and output_dir.is_dir():
+        kept_names: set[str] = set()
+        for row in kept_rows:
+            for col in ("resume_pdf_path", "cover_letter_pdf_path"):
+                val = row[col]
+                if val:
+                    kept_names.add(Path(str(val)).name)
+        for pdf_file in output_dir.glob("*.pdf"):
+            if pdf_file.name not in kept_names:
+                try:
+                    pdf_file.unlink()
+                except OSError:
+                    pass
+
+
 def log_application(
     *,
     company: str,
@@ -54,8 +95,9 @@ def log_application(
     resume_pdf_path: str,
     cover_letter_pdf_path: str,
     db_path: Path = SQLITE_PATH,
+    output_dir: Path | None = None,
 ) -> int:
-    """Insert a new tailored application row and return its ID."""
+    """Insert a new tailored application row, prune older rows/PDFs beyond last 5, and return ID."""
     init_db(db_path)
     created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with _connect(db_path) as conn:
@@ -83,7 +125,11 @@ def log_application(
             ),
         )
         conn.commit()
-        return int(cursor.lastrowid)
+        app_id = int(cursor.lastrowid)
+
+    effective_output = output_dir if output_dir is not None else (OUTPUT_DIR if db_path == SQLITE_PATH else None)
+    prune_old_applications(keep=MAX_STORED_APPLICATIONS, db_path=db_path, output_dir=effective_output)
+    return app_id
 
 
 def update_application_status(
@@ -108,10 +154,10 @@ def update_application_status(
         conn.commit()
 
 
-def list_applications(limit: int = 50, db_path: Path = SQLITE_PATH) -> list[dict[str, Any]]:
-    """Return the most recently logged applications."""
+def list_applications(limit: int = MAX_STORED_APPLICATIONS, db_path: Path = SQLITE_PATH) -> list[dict[str, Any]]:
+    """Return the most recently logged applications (capped to MAX_STORED_APPLICATIONS)."""
     init_db(db_path)
-    safe_limit = max(1, min(int(limit), 200))
+    safe_limit = max(1, min(int(limit), MAX_STORED_APPLICATIONS))
     with _connect(db_path) as conn:
         rows = conn.execute(
             """

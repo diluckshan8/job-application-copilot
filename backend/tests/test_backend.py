@@ -638,3 +638,41 @@ def test_format_profile_and_all_links_preserved_in_cv_and_cover_letter(tmp_path:
     assert any(r["url"] == "https://meridian.example.com" for r in parsed["experience"])
     assert not any(l["url"] == "https://meridian.example.com" for l in parsed["links"])
 
+
+def test_history_and_output_pdfs_capped_to_last_5(tmp_path: Path) -> None:
+    import db
+
+    test_db = tmp_path / "apps.sqlite"
+    test_out = tmp_path / "output"
+    test_out.mkdir(parents=True, exist_ok=True)
+    db.init_db(test_db)
+
+    for i in range(8):
+        r_pdf = test_out / f"user_role_{i}_resume.pdf"
+        c_pdf = test_out / f"user_role_{i}_cover_letter.pdf"
+        r_pdf.write_bytes(b"%PDF-1.4\n")
+        c_pdf.write_bytes(b"%PDF-1.4\n")
+        db.log_application(
+            company=f"Company {i}",
+            role=f"Role {i}",
+            url="",
+            recruiter_email="",
+            apply_type="Easy Apply",
+            ats_before=50.0,
+            ats_after=60.0,
+            status="tailored",
+            resume_pdf_path=str(r_pdf),
+            cover_letter_pdf_path=str(c_pdf),
+            db_path=test_db,
+            output_dir=test_out,
+        )
+
+    rows = db.list_applications(limit=20, db_path=test_db)
+    assert len(rows) == 5
+    assert [r["company"] for r in rows] == [f"Company {i}" for i in range(7, 2, -1)]
+    remaining_pdfs = sorted(p.name for p in test_out.glob("*.pdf"))
+    assert len(remaining_pdfs) == 10
+    assert "user_role_0_resume.pdf" not in remaining_pdfs
+    assert "user_role_7_resume.pdf" in remaining_pdfs
+
+

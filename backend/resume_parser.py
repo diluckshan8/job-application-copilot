@@ -188,7 +188,7 @@ def _extract_pdf_details(raw_bytes: bytes) -> tuple[str, list[str], list[dict[st
                     if not is_centered_row and gap > 28.0 and sp["x"] > page_w * 0.42:
                         parts.append("\t")
                         has_two_col = True
-                    elif prev_text.endswith(("-", "/")) or sp["text"].startswith((",", ".", ";", ":", ")", "/")):
+                    elif (prev_text.endswith(("-", "/")) and len(prev_text) > 1) or sp["text"].startswith((",", ".", ";", ":", ")", "/")):
                         pass
                     else:
                         parts.append(" ")
@@ -534,12 +534,16 @@ def _parse_experience_section(
                     current["location"] = remainder
             continue
 
-        # Wrapped continuation line of the active bullet.
+        # Wrapped continuation line of the active bullet (lowercase start or trailing sentence period is never a role header).
         next_line = lines[idx + 1].strip() if idx + 1 < len(lines) else ""
+        is_obvious_continuation = bool(line) and (line[0].islower() or line.endswith("."))
         looks_like_header = (
-            "\t" in next_line
-            or bool(_DATE_RANGE_RE.search(next_line))
-            or (len(line) <= 75 and line == line.upper() and bool(re.search(r"[A-Z]{3}", line)))
+            not is_obvious_continuation
+            and (
+                "\t" in next_line
+                or bool(_DATE_RANGE_RE.search(next_line))
+                or (len(line) <= 75 and line == line.upper() and bool(re.search(r"[A-Z]{3}", line)))
+            )
         )
         if current is not None and current.get("bullets") and not looks_like_header:
             current["bullets"][-1] = f"{current['bullets'][-1]} {line}".strip()
@@ -1270,8 +1274,14 @@ def parse_and_save_master_resume(
                     "Re-upload once Ollama finishes loading for LLM-assisted structuring."
                 )
 
-    # Archive original upload safely (gitignored).
+    # Keep only the latest uploaded original resume archive (never accumulates old copies).
     uploads_dir.mkdir(parents=True, exist_ok=True)
+    for existing in uploads_dir.iterdir():
+        if existing.is_file():
+            try:
+                existing.unlink()
+            except OSError:
+                pass
     safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", Path(filename).name).strip("_") or "resume"
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     (uploads_dir / f"{timestamp}_{safe_name}").write_bytes(raw_bytes)

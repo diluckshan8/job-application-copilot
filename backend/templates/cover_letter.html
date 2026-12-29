@@ -48,27 +48,28 @@
     }
 
     header {
-      margin-bottom: 18pt;
+      margin-bottom: 16pt;
       {% if fmt.header_align == "center" %}
       text-align: center;
       {% endif %}
       {% if fmt.header_divider %}
-      padding-bottom: 8pt;
+      padding-bottom: 6pt;
       border-bottom: 1.5pt solid #000000;
       {% endif %}
     }
 
     h1 {
       margin: 0 0 2pt 0;
-      font-size: 16.5pt;
+      font-size: {{ style.name_pt }}pt;
       font-weight: 700;
       letter-spacing: 0.02em;
       text-transform: uppercase;
     }
 
     .contact-line {
-      margin: 2pt 0;
+      margin: 0.5pt 0;
       font-size: {{ style.small_pt }}pt;
+      line-height: 1.22;
     }
 
     .meta-block {

@@ -92,10 +92,12 @@ def ensure_server_running(timeout_seconds: float = 8.0, force: bool = False) -> 
 
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     log_path = LOGS_DIR / "ollama.log"
+    # Rotate ollama.log if it exceeds 256 KB so logs never grow indefinitely.
+    mode = "wb" if (log_path.exists() and log_path.stat().st_size > 256 * 1024) else "ab"
     env = {**os.environ, "OLLAMA_KEEP_ALIVE": "5m"}
 
     try:
-        with open(log_path, "ab") as log_file:
+        with open(log_path, mode) as log_file:
             subprocess.Popen(
                 [ollama_bin, "serve"],
                 stdin=subprocess.DEVNULL,

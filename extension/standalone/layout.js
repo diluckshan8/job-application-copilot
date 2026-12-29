@@ -856,12 +856,23 @@ export async function renderLayoutCoverLetter(layout, { company, title, paragrap
     dyBefore: gap,
   });
 
+  const bodyBlocks = [];
+  for (const p of paragraphs) {
+    const sublines = String(p || "")
+      .split(/\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    sublines.forEach((line, idx) => {
+      bodyBlocks.push(para(line, { gap: idx === 0 ? lead * 1.7 : lead }));
+    });
+  }
+
   const letterBlocks = [
-    para(dateStr, { gap: lead * 2.6 }),
-    para(`Hiring Team, ${company}`, { bold: true, gap: lead * 1.8 }),
+    para(dateStr, { gap: lead * 2.4 }),
+    para(`Hiring Team, ${company}`, { bold: true, gap: lead * 1.5 }),
     para(`Re: ${title}`),
-    para("Dear Hiring Team,", { gap: lead * 2 }),
-    ...paragraphs.map((p) => para(p, { gap: lead * 1.7 })),
+    para("Dear Hiring Team,", { bold: true, gap: lead * 1.8 }),
+    ...bodyBlocks,
   ];
   if (headerBlocks.length === 0) letterBlocks[0].dyBefore = null;
 

@@ -73,8 +73,9 @@
     }
 
     .contact-line {
-      margin: 1pt 0;
+      margin: 0.5pt 0;
       font-size: {{ style.small_pt }}pt;
+      line-height: 1.22;
     }
 
     section {
@@ -120,6 +121,7 @@
     }
 
     .row-split-bold {
+      font-size: {{ style.base_pt - 0.5 if fmt.font_family == "serif" else style.base_pt + 0.2 }}pt;
       font-weight: 700;
     }
 
@@ -143,11 +145,12 @@
 
     ul {
       margin: 2pt 0 0 0;
-      padding-left: 15pt;
+      padding-left: 14pt;
     }
 
     li {
       margin: 0 0 {{ style.bullet_gap_pt }}pt 0;
+      padding-left: 2pt;
     }
 
     li:last-child {

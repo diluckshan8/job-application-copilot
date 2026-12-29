@@ -12,6 +12,7 @@ const STORAGE_KEY_RESULT = "copilot_last_result";
 const STORAGE_KEY_ENGINE = "copilot_engine_mode";
 const STORAGE_KEY_RESUME = "copilot_master_resume";
 const STORAGE_KEY_HISTORY = "copilot_applications_log";
+const MAX_LOCAL_APPLICATIONS = 5;
 
 const el = {
   healthPill: document.getElementById("health-pill"),
@@ -246,14 +247,16 @@ async function getLocalMasterResume() {
 async function appendLocalApplication(entry) {
   const stored = await chrome.storage.local.get(STORAGE_KEY_HISTORY);
   const existing = Array.isArray(stored[STORAGE_KEY_HISTORY]) ? stored[STORAGE_KEY_HISTORY] : [];
-  const next = [entry, ...existing].slice(0, 50);
+  const next = [entry, ...existing].slice(0, MAX_LOCAL_APPLICATIONS);
   await chrome.storage.local.set({ [STORAGE_KEY_HISTORY]: next });
 }
 
 async function updateLocalApplicationStatus(appId, status) {
   const stored = await chrome.storage.local.get(STORAGE_KEY_HISTORY);
   const existing = Array.isArray(stored[STORAGE_KEY_HISTORY]) ? stored[STORAGE_KEY_HISTORY] : [];
-  const updated = existing.map((row) => (row.id === appId ? { ...row, status } : row));
+  const updated = existing
+    .slice(0, MAX_LOCAL_APPLICATIONS)
+    .map((row) => (row.id === appId ? { ...row, status } : row));
   await chrome.storage.local.set({ [STORAGE_KEY_HISTORY]: updated });
 }
 
@@ -474,10 +477,14 @@ async function loadApplications() {
   let rows = [];
   if (isBrowserMode()) {
     const stored = await chrome.storage.local.get(STORAGE_KEY_HISTORY);
-    rows = Array.isArray(stored[STORAGE_KEY_HISTORY]) ? stored[STORAGE_KEY_HISTORY].slice(0, 15) : [];
+    const all = Array.isArray(stored[STORAGE_KEY_HISTORY]) ? stored[STORAGE_KEY_HISTORY] : [];
+    rows = all.slice(0, MAX_LOCAL_APPLICATIONS);
+    if (all.length > MAX_LOCAL_APPLICATIONS) {
+      await chrome.storage.local.set({ [STORAGE_KEY_HISTORY]: rows });
+    }
   } else {
     try {
-      rows = await fetchJsonWithDeadline(`${API_BASE}/applications?limit=15`, {}, 5000);
+      rows = await fetchJsonWithDeadline(`${API_BASE}/applications?limit=${MAX_LOCAL_APPLICATIONS}`, {}, 5000);
     } catch {
       const li = document.createElement("li");
       li.className = "muted-item";

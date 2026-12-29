@@ -286,14 +286,16 @@ function parseExperienceSection(lines, anchorLinks, fallbackUrls) {
       continue;
     }
 
-    // Wrapped continuation line of the active bullet (not a new header).
+    // Wrapped continuation line of the active bullet (lowercase start or sentence-ending period is never a role header).
     const nextLine = (lines[idx + 1] || "").trim();
+    const isObviousContinuation = Boolean(line) && (/^[a-z]/.test(line) || line.endsWith("."));
     const looksLikeNewHeader =
-      nextLine.includes("\t") ||
-      DATE_RANGE_RE.test(nextLine) ||
-      (line.length <= 75 &&
-        line === line.toUpperCase() &&
-        /[A-Z]{3}/.test(line));
+      !isObviousContinuation &&
+      (nextLine.includes("\t") ||
+        DATE_RANGE_RE.test(nextLine) ||
+        (line.length <= 75 &&
+          line === line.toUpperCase() &&
+          /[A-Z]{3}/.test(line)));
     if (current && current.bullets.length > 0 && !looksLikeNewHeader) {
       current.bullets[current.bullets.length - 1] = `${current.bullets.at(-1)} ${line}`.trim();
       continue;
