@@ -14,6 +14,11 @@
     "jobstreet.com.sg",
     "seek.com.au",
     "schema.org",
+    "cvbankas.lt",
+    "indeed.com",
+    "glassdoor.com",
+    "monster.com",
+    "mycareersfuture.gov.sg",
   ]);
   const IGNORED_EMAIL_PREFIXES = [
     "noreply",
@@ -24,6 +29,17 @@
     "support@",
     "privacy@",
     "legal@",
+  ];
+  const GENERIC_SITE_EMAIL_PREFIXES = [
+    "info@",
+    "contact@",
+    "hello@",
+    "help@",
+    "admin@",
+    "webmaster@",
+    "feedback@",
+    "marketing@",
+    "sales@",
   ];
   const ASSET_EXTENSIONS = /\.(png|jpe?g|gif|svg|webp|ico|css|js|woff2?|ttf|map)$/i;
 
@@ -82,11 +98,23 @@
           if (!isJob) continue;
           const tmp = document.createElement("div");
           tmp.innerHTML = String(item.description || "");
+          const locObj = item.jobLocation;
+          const locList = Array.isArray(locObj) ? locObj : locObj ? [locObj] : [];
+          const locParts = locList
+            .map((loc) => {
+              const addr = loc?.address || loc;
+              if (typeof addr === "string") return addr;
+              return [addr?.addressLocality, addr?.addressRegion, addr?.addressCountry]
+                .filter(Boolean)
+                .join(", ");
+            })
+            .filter(Boolean);
           return {
             title: cleanText(String(item.title || "")),
             company: cleanText(
               String(item.hiringOrganization?.name || item.hiringOrganization || "")
             ),
+            location: cleanText(locParts.join(" | ")),
             jdText: cleanText(tmp.innerText || tmp.textContent || ""),
           };
         }
@@ -95,6 +123,33 @@
       }
     }
     return null;
+  }
+
+  function readMicrodataValue(selector) {
+    const el = document.querySelector(selector);
+    if (!el) return "";
+    if (el.tagName === "META") return cleanText(el.getAttribute("content") || "");
+    return cleanText(el.innerText || el.textContent || el.getAttribute("content") || "");
+  }
+
+  function parseMicrodataJobPosting() {
+    const title = readMicrodataValue('[itemprop="title"]');
+    const company =
+      readMicrodataValue('[itemprop="hiringOrganization"] [itemprop="name"]') ||
+      readMicrodataValue('#jobad_company_title') ||
+      readMicrodataValue('[itemprop="hiringOrganization"] img[alt]') ||
+      cleanText(
+        document
+          .querySelector('[itemprop="hiringOrganization"] img[alt]')
+          ?.getAttribute("alt") || ""
+      );
+    const locality = readMicrodataValue('[itemprop="addressLocality"]');
+    const country = readMicrodataValue('[itemprop="addressCountry"]');
+    const location = [locality, country].filter(Boolean).join(", ");
+    const descNode = document.querySelector('[itemprop="description"]');
+    const jdText = descNode ? cleanText(descNode.innerText || descNode.textContent || "") : "";
+    if (!title && !company && !jdText) return null;
+    return { title, company, location, jdText };
   }
 
   function isElementVisible(el) {
@@ -122,9 +177,13 @@
     if (
       text === "apply" ||
       text === "apply now" ||
+      text === "send cv" ||
+      text === "submit cv" ||
       text.includes("apply for this job") ||
       text.includes("apply for this role") ||
       text.includes("submit application") ||
+      text.includes("send cv") ||
+      text.includes("kandidatuoti") ||
       text.startsWith("apply ")
     ) {
       // Avoid matching filter links like "Applied jobs" or "Apply filters"
@@ -151,6 +210,7 @@
       const className = String(el.className || "").toLowerCase();
       if (className.includes("jobs-apply-button")) bonus += 25;
       if (el.getAttribute("data-automation")?.toLowerCase().includes("apply")) bonus += 20;
+      if (el.getAttribute("data-ph-at-id")?.toLowerCase().includes("apply")) bonus += 20;
       if (el.tagName === "BUTTON") bonus += 5;
 
       const score = classification.priority + bonus;
@@ -168,6 +228,15 @@
     const domain = email.split("@")[1] || "";
     if (IGNORED_EMAIL_DOMAINS.has(domain)) return false;
     if (IGNORED_EMAIL_PREFIXES.some((prefix) => email.startsWith(prefix))) return false;
+    const pageHost = (window.location.hostname || "").toLowerCase();
+    const rootHost = pageHost.split(".").slice(-2).join(".");
+    if (
+      rootHost &&
+      (domain === rootHost || domain.endsWith(`.${rootHost}`)) &&
+      GENERIC_SITE_EMAIL_PREFIXES.some((prefix) => email.startsWith(prefix))
+    ) {
+      return false;
+    }
     return true;
   }
 
@@ -203,11 +272,22 @@
   function inferTitleAndCompanyFromDocumentTitle() {
     const raw = cleanText(document.title || "");
     const parts = raw.split(/\s+[\|\-–—]\s+/).map((p) => p.trim()).filter(Boolean);
+    const pageHost = (window.location.hostname || "").toLowerCase();
+    const isBoardBrand = (s) => {
+      const low = s.toLowerCase();
+      return (
+        /\b(linkedin|foundit|jobstreet|cvbankas|indeed|glassdoor|careers|jobs)\b/i.test(low) ||
+        (pageHost && pageHost.includes(low.replace(/\s+/g, "")))
+      );
+    };
     if (parts.length >= 2) {
-      return {
-        title: parts[0].replace(/\s*\(.*?\)\s*$/, ""),
-        company: parts[1].replace(/\b(LinkedIn|Foundit|JobStreet|Careers|Jobs)\b/gi, "").trim(),
-      };
+      const first = parts[0].replace(/\s*\(.*?\)\s*$/, "");
+      let company = parts.slice(1).find((p) => !isBoardBrand(p)) || "";
+      if (!company && first.includes(",")) {
+        const commaParts = first.split(",").map((p) => p.trim()).filter(Boolean);
+        if (commaParts.length >= 2) company = commaParts.at(-1);
+      }
+      return { title: first, company: company.trim() };
     }
     return { title: raw, company: "" };
   }
@@ -227,6 +307,11 @@
       ".jobs-unified-top-card__company-name",
       ".topcard__org-name-link",
     ]);
+    const location = queryFirstText([
+      ".topcard__flavor--bullet",
+      ".job-details-jobs-unified-top-card__primary-description-container",
+      ".jobs-unified-top-card__bullet",
+    ]);
     const jdText = queryLongestText([
       "#job-details",
       ".jobs-description__content",
@@ -234,51 +319,62 @@
       ".show-more-less-html__markup",
       ".jobs-box__html-content",
     ]);
-    return { site: "LinkedIn", title, company, jdText };
+    return { site: "LinkedIn", title, company, location, jdText };
   }
 
   function extractFromFoundit() {
-    const title = queryFirstText([
-      '[class*="jobTitle"]',
-      ".jd-header h1",
-      "h1",
-    ]);
-    const company = queryFirstText([
-      '[class*="companyName"]',
-      '[class*="comp-name"]',
-      ".jd-company-name",
-    ]);
-    const jdText = queryLongestText([
-      "#jobDescription",
-      '[class*="jobDescription"]',
-      ".jd-description",
-      '[class*="job-desc"]',
-    ]);
-    return { site: "Foundit SG", title, company, jdText };
+    const jsonLd = parseJsonLdJobPosting();
+    const title =
+      jsonLd?.title ||
+      queryFirstText(['[class*="jobTitle"]', ".jd-header h1", "h1"]);
+    const company =
+      jsonLd?.company ||
+      queryFirstText(['[class*="companyName"]', '[class*="comp-name"]', ".jd-company-name"]);
+    const location =
+      jsonLd?.location || queryFirstText(['[class*="location"]', ".jd-location"]);
+    const jdText =
+      (jsonLd?.jdText && jsonLd.jdText.length >= 120 ? jsonLd.jdText : "") ||
+      queryLongestText([
+        "#jobDescription",
+        '[class*="jobDescription"]',
+        ".jd-description",
+        '[class*="job-desc"]',
+      ]);
+    return { site: "Foundit SG", title, company, location, jdText };
   }
 
   function extractFromJobStreet() {
-    const title = queryFirstText([
-      '[data-automation="job-detail-title"]',
-      "h1",
-    ]);
-    const company = queryFirstText([
-      '[data-automation="advertiser-name"]',
-      '[data-automation="job-header-company-name"]',
-    ]);
-    const jdText = queryLongestText([
-      '[data-automation="jobAdDetails"]',
-      '[data-automation="jobDescription"]',
-      '[data-automation="job-details"]',
-    ]);
-    return { site: "JobStreet SG", title, company, jdText };
+    const jsonLd = parseJsonLdJobPosting();
+    const title =
+      jsonLd?.title ||
+      queryFirstText(['[data-automation="job-detail-title"]', "h1"]);
+    const company =
+      jsonLd?.company ||
+      queryFirstText([
+        '[data-automation="advertiser-name"]',
+        '[data-automation="job-header-company-name"]',
+      ]);
+    const location =
+      jsonLd?.location ||
+      queryFirstText(['[data-automation="job-detail-location"]']);
+    const jdText =
+      (jsonLd?.jdText && jsonLd.jdText.length >= 120 ? jsonLd.jdText : "") ||
+      queryLongestText([
+        '[data-automation="jobAdDetails"]',
+        '[data-automation="jobDescription"]',
+        '[data-automation="job-details"]',
+      ]);
+    return { site: "JobStreet SG", title, company, location, jdText };
   }
 
   function extractFallback() {
     const jsonLd = parseJsonLdJobPosting();
+    const micro = parseMicrodataJobPosting();
     const title =
       jsonLd?.title ||
+      micro?.title ||
       queryFirstText([
+        '[data-ph-at-id="job-title"]',
         '[data-qa="job-name"]',
         '[data-automation-id="jobPostingHeader"]',
         "main h1",
@@ -287,17 +383,28 @@
       ]);
     const company =
       jsonLd?.company ||
+      micro?.company ||
       queryFirstText([
+        '[data-ph-at-id="company-name"]',
         '[data-qa="job-company"]',
         '[class*="company-name"]',
-        'meta[property="og:site_name"]',
       ]) ||
       document.querySelector('meta[property="og:site_name"]')?.getAttribute("content") ||
       "";
+    const location =
+      jsonLd?.location ||
+      micro?.location ||
+      queryFirstText([
+        '[data-ph-at-id="job-location"]',
+        '[class*="job-location"]',
+        '[data-qa="job-location"]',
+      ]);
     const jdText =
       (jsonLd?.jdText && jsonLd.jdText.length >= 120 ? jsonLd.jdText : "") ||
+      (micro?.jdText && micro.jdText.length >= 120 ? micro.jdText : "") ||
       queryLongestText(
         [
+          '[data-ph-at-id="job-description"]',
           '[data-automation-id="jobPostingDescription"]',
           '[data-qa="job-description"]',
           "#job-description",
@@ -310,7 +417,7 @@
       ) ||
       cleanText(document.body?.innerText || "");
 
-    return { site: "Careers Page", title, company, jdText };
+    return { site: "Careers Page", title, company, location, jdText };
   }
 
   function extractJobData() {
@@ -326,13 +433,16 @@
       result = extractFallback();
     }
 
-    // Fill missing fields from JSON-LD or document title.
-    if (!result.title || !result.company || result.jdText.length < 100) {
+    // Fill missing fields from JSON-LD, Microdata, or document title.
+    if (!result.title || !result.company || !result.location || result.jdText.length < 100) {
       const jsonLd = parseJsonLdJobPosting();
-      if (jsonLd) {
-        if (!result.title) result.title = jsonLd.title;
-        if (!result.company) result.company = jsonLd.company;
-        if (result.jdText.length < 100) result.jdText = jsonLd.jdText;
+      const micro = parseMicrodataJobPosting();
+      for (const src of [jsonLd, micro]) {
+        if (!src) continue;
+        if (!result.title && src.title) result.title = src.title;
+        if (!result.company && src.company) result.company = src.company;
+        if (!result.location && src.location) result.location = src.location;
+        if (result.jdText.length < 100 && src.jdText) result.jdText = src.jdText;
       }
     }
     if (!result.title || !result.company) {
@@ -342,6 +452,13 @@
     }
     if (result.jdText.length < 80) {
       result.jdText = cleanText(document.body?.innerText || "");
+    }
+    // Prepend extracted job location when not already stated in the JD body so country/sponsorship detection is exact.
+    if (
+      result.location &&
+      !result.jdText.slice(0, 400).toLowerCase().includes(result.location.split(",")[0].trim().toLowerCase())
+    ) {
+      result.jdText = `Location: ${result.location}\n\n${result.jdText}`;
     }
 
     const applyMatch = findBestApplyElement();

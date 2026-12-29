@@ -621,7 +621,8 @@ def _build_deterministic_summary(
 
 _COUNTRY_PATTERNS: list[tuple[str, str]] = [
     ("Sri Lanka", r"\b(?:sri\s+lanka|colombo|kandy|galle)\b|\.lk\b"),
-    ("Singapore", r"\b(?:singapore|sg\b|sgd|foundit\.sg|jobstreet\.com\.sg)\b|\.sg\b"),
+    ("Singapore", r"\b(?:singapore|sg\b|sgd|foundit\.sg|jobstreet\.com\.sg|sg\.jobstreet\.com)\b|\.sg\b"),
+    ("Lithuania", r"\b(?:lithuania|lithuanian|vilnius|vilniuje|kaunas|klaipeda)\b|\.lt\b"),
     ("Indonesia", r"\b(?:indonesia|jakarta|bali|surabaya|bandung|tangerang|bekasi|eka\s+hospital)\b|\.id\b"),
     ("United Kingdom", r"\b(?:united\s+kingdom|london|manchester|edinburgh|birmingham|bristol|uk\b)\b|\.co\.uk\b"),
     ("the United Arab Emirates", r"\b(?:united\s+arab\s+emirates|dubai|abu\s+dhabi|uae\b)\b|\.ae\b"),
@@ -637,6 +638,19 @@ _COUNTRY_PATTERNS: list[tuple[str, str]] = [
     ("Switzerland", r"\b(?:switzerland|zurich|geneva|basel)\b|\.ch\b"),
     ("France", r"\b(?:france|paris|lyon)\b|\.fr\b"),
     ("New Zealand", r"\b(?:new\s+zealand|auckland|wellington)\b|\.co\.nz\b"),
+    ("Estonia", r"\b(?:estonia|tallinn|tartu)\b|\.ee\b"),
+    ("Latvia", r"\b(?:latvia|riga)\b|\.lv\b"),
+    ("Poland", r"\b(?:poland|warsaw|krakow|wroclaw|gdansk)\b|\.pl\b"),
+    ("Denmark", r"\b(?:denmark|copenhagen|aarhus)\b|\.dk\b"),
+    ("Norway", r"\b(?:norway|oslo|bergen)\b|\.no\b"),
+    ("Finland", r"\b(?:finland|helsinki|tampere)\b|\.fi\b"),
+    ("Austria", r"\b(?:austria|vienna)\b|\.at\b"),
+    ("Belgium", r"\b(?:belgium|brussels|antwerp)\b|\.be\b"),
+    ("Spain", r"\b(?:spain|madrid|barcelona)\b|\.es\b"),
+    ("Italy", r"\b(?:italy|milan|rome)\b|\.it\b"),
+    ("Portugal", r"\b(?:portugal|lisbon|porto)\b|\.pt\b"),
+    ("Czech Republic", r"\b(?:czech\s+republic|czechia|prague|brno)\b|\.cz\b"),
+    ("Luxembourg", r"\b(?:luxembourg)\b|\.lu\b"),
     ("India", r"\b(?:india|bengaluru|bangalore|mumbai|hyderabad|chennai|pune|delhi)\b|\.in\b"),
     ("Hong Kong", r"\b(?:hong\s+kong)\b|\.hk\b"),
     ("Qatar", r"\b(?:qatar|doha)\b|\.qa\b"),
@@ -657,14 +671,24 @@ def detect_candidate_country(resume: dict[str, Any]) -> str:
 
 
 def detect_target_country(jd_text: str, title: str = "", company: str = "", url: str = "") -> str:
-    """Detect the target job's country from JD text, company, title, and listing URL."""
+    """Detect the target job's country, prioritizing explicit Location header, URL, and title."""
+    loc_match = re.search(r"^\s*Location:\s*(.+)$", jd_text[:500], re.IGNORECASE | re.MULTILINE)
+    explicit_loc = loc_match.group(1) if loc_match else ""
+    if explicit_loc:
+        for country, pat in _COUNTRY_PATTERNS:
+            if re.search(pat, explicit_loc, re.IGNORECASE):
+                return country
+
     haystack = f"{title}\n{company}\n{url}\n{jd_text[:3500]}"
+    header_zone = f"{title}\n{url}"
     best_country = ""
-    best_hits = 0
+    best_score = 0
     for country, pat in _COUNTRY_PATTERNS:
         hits = len(re.findall(pat, haystack, re.IGNORECASE))
-        if hits > best_hits:
-            best_hits = hits
+        header_hits = len(re.findall(pat, header_zone, re.IGNORECASE))
+        score = hits + header_hits * 3
+        if score > best_score:
+            best_score = score
             best_country = country
     return best_country
 
@@ -788,14 +812,32 @@ def _enforce_resume_integrity(
     raw_summary = llm_payload.get("summary")
     if isinstance(raw_summary, str) and 40 <= len(raw_summary.strip()) <= 650:
         candidate_summary = sanitize_prose(raw_summary)
-        # Reject summaries that introduce numbers not found anywhere in master resume text.
-        master_numbers = _extract_numbers(resume_to_plain_text(master_resume))
+        master_plain = resume_to_plain_text(master_resume)
+        master_numbers = _extract_numbers(master_plain)
         summary_numbers = _extract_numbers(candidate_summary)
         invented_in_summary = summary_numbers - master_numbers
+        master_skills = set(extract_keywords(master_plain, include_capitalized_freq=False))
+        summary_skills = set(extract_keywords(candidate_summary, include_capitalized_freq=False))
+        invented_skills = sorted(summary_skills - master_skills)
+        first_name = str(master_resume.get("contact", {}).get("name", "") or "").strip().split(" ")[0].lower()
+        orig_summary = str(master_resume.get("summary", "") or "").strip().lower()
+        is_third_person_bio = bool(
+            first_name
+            and len(first_name) >= 3
+            and candidate_summary.lower().startswith(first_name)
+            and not orig_summary.startswith(first_name)
+        )
         if invented_in_summary:
             warnings.append(
                 f"Rejected LLM summary containing unverified numbers ({', '.join(sorted(invented_in_summary))})."
             )
+            tailored["summary"] = _build_deterministic_summary(master_resume, title, matched_keywords)
+        elif invented_skills:
+            warnings.append(
+                f"Rejected LLM summary containing unverified skills ({', '.join(invented_skills)})."
+            )
+            tailored["summary"] = _build_deterministic_summary(master_resume, title, matched_keywords)
+        elif is_third_person_bio:
             tailored["summary"] = _build_deterministic_summary(master_resume, title, matched_keywords)
         else:
             tailored["summary"] = candidate_summary
@@ -890,31 +932,33 @@ def _call_ollama(
             f"{candidate_country} and would require visa sponsorship upon receiving an offer to relocate to {target_country}."
         )
     system_prompt = (
-        "You are a precise technical resume editor. Rewrite ONLY the summary, refine/reorder "
-        "existing experience bullets, and draft a concise 3-paragraph cover letter (do NOT include a 'Dear ...' salutation line).\n"
+        "You are a concise engineering resume editor. Rewrite ONLY the summary and draft a "
+        "factual 3-paragraph cover letter (do NOT include a 'Dear ...' salutation line).\n"
         "STRICT RULES:\n"
         "1. NEVER invent companies, degrees, job titles, dates, certifications, or new numbers/metrics.\n"
-        "2. Keep the exact same number of bullets per experience role.\n"
-        "3. Use direct, factual engineering prose. No AI cliches (delve, tapestry, testament, spearheaded, "
+        "2. Use direct, factual engineering prose. No AI cliches (delve, tapestry, testament, spearheaded, "
         "thrilled, passionate, synergy, leverage, cutting-edge, seamlessly, robust, utilize).\n"
-        "4. Do NOT use em-dashes (—) or double hyphens (--). Do not repeat consecutive leading verbs.\n"
-        "5. Only reference missing keywords if they genuinely relate to the candidate's existing work.\n"
-        "6. Output ONLY valid JSON with keys: "
-        '{"summary": string, "experience_bullets": string[][], "cover_letter": string}.'
+        "3. Do NOT use em-dashes (—) or double hyphens (--).\n"
+        "4. Only reference missing keywords if they genuinely relate to the candidate's existing work.\n"
+        '5. Output ONLY valid JSON with keys: {"summary": string, "cover_letter": string}.'
         + sponsorship_rule
     )
 
     condensed_resume = {
         "name": master_resume.get("contact", {}).get("name", ""),
+        "location": master_resume.get("contact", {}).get("location", ""),
         "summary": master_resume.get("summary", ""),
-        "skills": master_resume.get("skills", []),
-        "experience": [
+        "skills": [
+            f"{g.get('category', '')}: {', '.join(g.get('items', [])[:15])}"
+            for g in master_resume.get("skills", [])
+        ],
+        "recent_experience": [
             {
                 "company": r.get("company", ""),
                 "title": r.get("title", ""),
-                "bullets": r.get("bullets", []),
+                "highlights": r.get("bullets", [])[:3],
             }
-            for r in master_resume.get("experience", [])
+            for r in master_resume.get("experience", [])[:3]
         ],
     }
 
@@ -922,8 +966,8 @@ def _call_ollama(
         f"Target Role: {title}\n"
         f"Target Company: {company}\n"
         f"Already Matched Keywords: {', '.join(matched_keywords[:20])}\n"
-        f"Missing JD Keywords (include only if truthful): {', '.join(missing_keywords[:15])}\n\n"
-        f"Job Description:\n{jd_text[:3500]}\n\n"
+        f"Missing JD Keywords (include only if truthful): {', '.join(missing_keywords[:12])}\n\n"
+        f"Job Description:\n{jd_text[:2600]}\n\n"
         f"Candidate Master Resume Facts:\n{json.dumps(condensed_resume, ensure_ascii=False)}"
     )
 
@@ -932,7 +976,7 @@ def _call_ollama(
         "stream": False,
         "format": "json",
         "keep_alive": "5m",
-        "options": {"temperature": 0.2, "num_ctx": 4096},
+        "options": {"temperature": 0.2, "num_ctx": 4096, "num_predict": 650},
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -1019,6 +1063,13 @@ def tailor_and_score(
     ats_after, matched_after, missing_after = score_resume_against_jd(
         after_text, jd_text, jd_keywords=jd_keywords
     )
+    # Never allow an LLM summary rewrite to lower ATS score below the original resume.
+    if ats_after.total < ats_before.total:
+        tailored_resume["summary"] = _build_deterministic_summary(master_resume, title, matched_before)
+        after_text = resume_to_plain_text(tailored_resume)
+        ats_after, matched_after, missing_after = score_resume_against_jd(
+            after_text, jd_text, jd_keywords=jd_keywords
+        )
     newly_matched = [kw for kw in matched_after if kw not in matched_before]
 
     return {

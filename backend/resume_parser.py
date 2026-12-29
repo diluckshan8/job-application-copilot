@@ -180,16 +180,21 @@ def _extract_pdf_details(raw_bytes: bytes) -> tuple[str, list[str], list[dict[st
                 all_left_xs.append(row["items"][0]["x"])
             parts: list[str] = []
             prev_end: float | None = None
+            prev_text = ""
+            is_centered_row = bool(row["items"]) and row["items"][0]["x"] > page_w * 0.18
             for sp in row["items"]:
                 if prev_end is not None:
                     gap = sp["x"] - prev_end
-                    if gap > 28.0 and sp["x"] > page_w * 0.42:
+                    if not is_centered_row and gap > 28.0 and sp["x"] > page_w * 0.42:
                         parts.append("\t")
                         has_two_col = True
+                    elif prev_text.endswith(("-", "/")) or sp["text"].startswith((",", ".", ";", ":", ")", "/")):
+                        pass
                     else:
                         parts.append(" ")
                 parts.append(sp["text"])
                 prev_end = sp["x"] + sp["w"]
+                prev_text = sp["text"]
             line_str = "".join(parts).strip()
             if line_str:
                 page_lines.append(line_str)
@@ -840,7 +845,8 @@ def _heuristic_parse_resume(
             sections[active_section].append(stripped)
 
     name = header_lines[0] if header_lines else "Candidate"
-    name = re.sub(r"\s*\|.*$", "", name).strip()[:80]
+    name = re.sub(r"\s*\|.*$", "", name)
+    name = re.sub(r"\s+", " ", name).strip()[:80]
     headline = ""
     location = ""
     summary_fallback: list[str] = []

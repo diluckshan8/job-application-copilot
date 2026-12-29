@@ -405,7 +405,8 @@ export function buildDeterministicSummary(masterResume, title, matchedKeywords) 
 
 const COUNTRY_PATTERNS = [
   ["Sri Lanka", /\b(?:sri\s+lanka|colombo|kandy|galle)\b|\.lk\b/gi],
-  ["Singapore", /\b(?:singapore|sg\b|sgd|foundit\.sg|jobstreet\.com\.sg)\b|\.sg\b/gi],
+  ["Singapore", /\b(?:singapore|sg\b|sgd|foundit\.sg|jobstreet\.com\.sg|sg\.jobstreet\.com)\b|\.sg\b/gi],
+  ["Lithuania", /\b(?:lithuania|lithuanian|vilnius|vilniuje|kaunas|klaipeda)\b|\.lt\b/gi],
   ["Indonesia", /\b(?:indonesia|jakarta|bali|surabaya|bandung|tangerang|bekasi|eka\s+hospital)\b|\.id\b/gi],
   ["United Kingdom", /\b(?:united\s+kingdom|london|manchester|edinburgh|birmingham|bristol|uk\b)\b|\.co\.uk\b/gi],
   ["the United Arab Emirates", /\b(?:united\s+arab\s+emirates|dubai|abu\s+dhabi|uae\b)\b|\.ae\b/gi],
@@ -421,6 +422,19 @@ const COUNTRY_PATTERNS = [
   ["Switzerland", /\b(?:switzerland|zurich|geneva|basel)\b|\.ch\b/gi],
   ["France", /\b(?:france|paris|lyon)\b|\.fr\b/gi],
   ["New Zealand", /\b(?:new\s+zealand|auckland|wellington)\b|\.co\.nz\b/gi],
+  ["Estonia", /\b(?:estonia|tallinn|tartu)\b|\.ee\b/gi],
+  ["Latvia", /\b(?:latvia|riga)\b|\.lv\b/gi],
+  ["Poland", /\b(?:poland|warsaw|krakow|wroclaw|gdansk)\b|\.pl\b/gi],
+  ["Denmark", /\b(?:denmark|copenhagen|aarhus)\b|\.dk\b/gi],
+  ["Norway", /\b(?:norway|oslo|bergen)\b|\.no\b/gi],
+  ["Finland", /\b(?:finland|helsinki|tampere)\b|\.fi\b/gi],
+  ["Austria", /\b(?:austria|vienna)\b|\.at\b/gi],
+  ["Belgium", /\b(?:belgium|brussels|antwerp)\b|\.be\b/gi],
+  ["Spain", /\b(?:spain|madrid|barcelona)\b|\.es\b/gi],
+  ["Italy", /\b(?:italy|milan|rome)\b|\.it\b/gi],
+  ["Portugal", /\b(?:portugal|lisbon|porto)\b|\.pt\b/gi],
+  ["Czech Republic", /\b(?:czech\s+republic|czechia|prague|brno)\b|\.cz\b/gi],
+  ["Luxembourg", /\b(?:luxembourg)\b|\.lu\b/gi],
   ["India", /\b(?:india|bengaluru|bangalore|mumbai|hyderabad|chennai|pune|delhi)\b|\.in\b/gi],
   ["Hong Kong", /\b(?:hong\s+kong)\b|\.hk\b/gi],
   ["Qatar", /\b(?:qatar|doha)\b|\.qa\b/gi],
@@ -439,14 +453,24 @@ export function detectCandidateCountry(resume) {
 }
 
 export function detectTargetCountry(jdText, title = "", company = "", url = "") {
+  const locMatch = String(jdText || "").slice(0, 500).match(/^\s*Location:\s*(.+)$/im);
+  const explicitLoc = locMatch?.[1] || "";
+  if (explicitLoc) {
+    for (const [country, regex] of COUNTRY_PATTERNS) {
+      regex.lastIndex = 0;
+      if (regex.test(explicitLoc)) return country;
+    }
+  }
   const haystack = `${title}\n${company}\n${url}\n${String(jdText || "").slice(0, 3500)}`;
+  const headerZone = `${title}\n${url}`;
   let bestCountry = "";
-  let bestHits = 0;
+  let bestScore = 0;
   for (const [country, regex] of COUNTRY_PATTERNS) {
-    const matches = haystack.match(regex);
-    const hits = matches ? matches.length : 0;
-    if (hits > bestHits) {
-      bestHits = hits;
+    const hits = (haystack.match(regex) || []).length;
+    const headerHits = (headerZone.match(regex) || []).length;
+    const score = hits + headerHits * 3;
+    if (score > bestScore) {
+      bestScore = score;
       bestCountry = country;
     }
   }
@@ -541,11 +565,27 @@ export function enforceResumeIntegrity(
   const rawSummary = llmPayload?.summary;
   if (typeof rawSummary === "string" && rawSummary.trim().length >= 40 && rawSummary.trim().length <= 650) {
     const cleanedSummary = sanitizeProse(rawSummary);
+    const masterPlain = resumeToPlainText(masterResume);
     const invented = [...extractNumbers(cleanedSummary)].filter((n) => !masterNumbers.has(n));
+    const masterSkills = new Set(extractKeywords(masterPlain, false));
+    const inventedSkills = extractKeywords(cleanedSummary, false).filter((s) => !masterSkills.has(s));
+    const firstName = String(masterResume?.contact?.name || "").trim().split(/\s+/)[0].toLowerCase();
+    const origSummary = String(masterResume?.summary || "").trim().toLowerCase();
+    const isThirdPerson =
+      firstName.length >= 3 &&
+      cleanedSummary.toLowerCase().startsWith(firstName) &&
+      !origSummary.startsWith(firstName);
     if (invented.length > 0) {
       warnings.push(
         `Rejected LLM summary containing unverified numbers (${invented.join(", ")}).`
       );
+      tailored.summary = buildDeterministicSummary(masterResume, title, matchedKeywords);
+    } else if (inventedSkills.length > 0) {
+      warnings.push(
+        `Rejected LLM summary containing unverified skills (${inventedSkills.join(", ")}).`
+      );
+      tailored.summary = buildDeterministicSummary(masterResume, title, matchedKeywords);
+    } else if (isThirdPerson) {
       tailored.summary = buildDeterministicSummary(masterResume, title, matchedKeywords);
     } else {
       tailored.summary = cleanedSummary;
