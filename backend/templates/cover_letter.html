@@ -4,6 +4,25 @@
   <meta charset="utf-8">
   <title>{{ resume.contact.name }} - Cover Letter</title>
   <style>
+    @font-face {
+      font-family: "EB Garamond";
+      font-style: normal;
+      font-weight: 400;
+      src: url("fonts/EBGaramond-Regular.ttf") format("truetype");
+    }
+    @font-face {
+      font-family: "EB Garamond";
+      font-style: normal;
+      font-weight: 700;
+      src: url("fonts/EBGaramond-Bold.ttf") format("truetype");
+    }
+    @font-face {
+      font-family: "EB Garamond";
+      font-style: italic;
+      font-weight: 400;
+      src: url("fonts/EBGaramond-Italic.ttf") format("truetype");
+    }
+
     @page {
       size: {{ fmt.page_size }} portrait;
       margin: {{ style.margin_v_mm }}mm {{ style.margin_h_mm }}mm;
@@ -18,7 +37,7 @@
       padding: 0;
       background: #FFFFFF;
       color: #000000;
-      font-family: {% if fmt.font_family == "serif" %}"Garamond", "Times New Roman", Georgia, Times, serif{% else %}"Helvetica Neue", Helvetica, Arial, sans-serif{% endif %};
+      font-family: {% if fmt.font_family == "serif" %}"EB Garamond", "Garamond", "Times New Roman", Georgia, Times, serif{% else %}"Helvetica Neue", Helvetica, Arial, sans-serif{% endif %};
       font-size: {{ style.base_pt }}pt;
       line-height: {{ style.line_height }};
     }
@@ -41,7 +60,7 @@
 
     h1 {
       margin: 0 0 2pt 0;
-      font-size: 16pt;
+      font-size: 16.5pt;
       font-weight: 700;
       letter-spacing: 0.02em;
       text-transform: uppercase;
@@ -79,7 +98,7 @@
       {%- if resume.contact.location -%}{{ resume.contact.location }}{%- set sep.shown = true -%}{%- endif -%}
       {%- if resume.contact.phone -%}
         {%- if sep.shown %} | {% endif -%}
-        {{ resume.contact.phone_prefix or "" }}
+        {%- if resume.contact.phone_prefix -%}{{ resume.contact.phone_prefix }} {% endif -%}
         {%- if resume.contact.phone_url -%}<a href="{{ resume.contact.phone_url }}">{{ resume.contact.phone }}</a>{%- else -%}{{ resume.contact.phone }}{%- endif -%}
         {%- set sep.shown = true -%}
       {%- endif -%}

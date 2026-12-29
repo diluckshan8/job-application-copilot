@@ -89,6 +89,13 @@ function sanitizeVendorJsForMv3Csp(filename, code) {
     );
   }
 
+  if (filename === "fontkit.js") {
+    out = out.replace(
+      /Function\("binder","return function \("\+a\.join\(","\)\+"\)\{ return binder\.apply\(this,arguments\); \}"\)\(i\)/g,
+      "(function(){return i.apply(this,arguments)})"
+    );
+  }
+
   return out;
 }
 
@@ -153,6 +160,27 @@ await buildBundle(
   jszipOut
 );
 fs.writeFileSync(jszipOut, sanitizeVendorJsForMv3Csp("jszip.js", fs.readFileSync(jszipOut, "utf8")));
+
+// Copy & sanitize @pdf-lib/fontkit so pdf-lib can embed genuine EB Garamond in-browser.
+const fontkitSrc = path.join(rootDir, "node_modules", "@pdf-lib", "fontkit", "dist", "fontkit.es.min.js");
+if (fs.existsSync(fontkitSrc)) {
+  const fontkitOut = path.join(vendorDir, "fontkit.js");
+  fs.writeFileSync(fontkitOut, sanitizeVendorJsForMv3Csp("fontkit.js", fs.readFileSync(fontkitSrc, "utf8")));
+  console.log("Copied & sanitized fontkit.es.min.js -> extension/vendor/fontkit.js");
+}
+
+// Copy EB Garamond TTFs into extension/vendor/fonts/ so standalone mode matches Garamond CVs.
+const srcFontsDir = path.join(rootDir, "backend", "templates", "fonts");
+if (fs.existsSync(srcFontsDir)) {
+  const dstFontsDir = path.join(vendorDir, "fonts");
+  fs.mkdirSync(dstFontsDir, { recursive: true });
+  for (const f of fs.readdirSync(srcFontsDir)) {
+    if (f.endsWith(".ttf") || f === "OFL.txt") {
+      fs.copyFileSync(path.join(srcFontsDir, f), path.join(dstFontsDir, f));
+    }
+  }
+  console.log("Copied EB Garamond fonts -> extension/vendor/fonts/");
+}
 
 // Copy pdfjs-dist ESM runtime + worker.
 const pdfjsBuildDir = path.join(rootDir, "node_modules", "pdfjs-dist", "build");
@@ -237,14 +265,22 @@ console.log("MV3 CSP scan PASSED (zero eval / Function calls in extension/vendor
 // Report final vendor sizes and verify every file < 45 MB.
 console.log("\n=== Vendored Extension Assets ===");
 let totalBytes = 0;
-for (const entry of fs.readdirSync(vendorDir).sort()) {
-  const full = path.join(vendorDir, entry);
-  const size = fs.statSync(full).size;
-  totalBytes += size;
-  const mb = (size / (1024 * 1024)).toFixed(2);
-  console.log(`  ${entry.padEnd(40)} ${mb.padStart(6)} MB`);
-  if (size > MAX_FILE_BYTES) {
-    throw new Error(`File ${entry} exceeds 45 MB limit (${mb} MB).`);
+function walkVendor(dir, relPrefix = "") {
+  for (const entry of fs.readdirSync(dir).sort()) {
+    const full = path.join(dir, entry);
+    const stat = fs.statSync(full);
+    if (stat.isDirectory()) {
+      walkVendor(full, `${relPrefix}${entry}/`);
+      continue;
+    }
+    const size = stat.size;
+    totalBytes += size;
+    const mb = (size / (1024 * 1024)).toFixed(2);
+    console.log(`  ${(relPrefix + entry).padEnd(40)} ${mb.padStart(6)} MB`);
+    if (size > MAX_FILE_BYTES) {
+      throw new Error(`File ${relPrefix}${entry} exceeds 45 MB limit (${mb} MB).`);
+    }
   }
 }
+walkVendor(vendorDir);
 console.log(`Total extension/vendor size: ${(totalBytes / (1024 * 1024)).toFixed(2)} MB`);

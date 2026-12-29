@@ -250,7 +250,7 @@ async function renderResumeOnce(resume, style) {
   if (resume?.contact?.location) contactSegs.push({ text: resume.contact.location });
   if (resume?.contact?.phone) {
     if (contactSegs.length) contactSegs.push({ text: " | " });
-    if (resume?.contact?.phone_prefix) contactSegs.push({ text: resume.contact.phone_prefix });
+    if (resume?.contact?.phone_prefix) contactSegs.push({ text: `${resume.contact.phone_prefix.trim()} ` });
     contactSegs.push({
       text: resume.contact.phone,
       url: resume?.contact?.phone_url || "",
@@ -570,8 +570,19 @@ function trimOneTrailingBullet(resume) {
   return false;
 }
 
+function buildDocumentFilename(resume, company, title, kind) {
+  const rawName = String(resume?.contact?.name || "").trim();
+  const firstToken = rawName ? rawName.split(/\s+/)[0] : "";
+  let firstSlug = firstToken ? sanitizeSlug(firstToken, 24) : "";
+  if (!firstSlug || firstSlug === "candidate" || firstSlug === "document") {
+    firstSlug = sanitizeSlug(company, 24);
+  }
+  const roleSlug = sanitizeSlug(title, 48);
+  return `${firstSlug}_${roleSlug}_${kind}.pdf`;
+}
+
 export async function buildResumePdfBytes(resume, company, title, maxPages = 2, options = {}) {
-  const filename = `${sanitizeSlug(company)}_${sanitizeSlug(title)}_resume.pdf`;
+  const filename = buildDocumentFilename(resume, company, title, "resume");
 
   if (isUsableLayout(resume?.pdf_layout)) {
     const jdKeywords = options.jdKeywords || [];
@@ -615,12 +626,18 @@ export async function buildCoverLetterPdfBytes(
   coverLetterText,
   maxPages = 1
 ) {
-  const filename = `${sanitizeSlug(company)}_${sanitizeSlug(title)}_cover_letter.pdf`;
+  const filename = buildDocumentFilename(resume, company, title, "cover_letter");
   const paragraphs = String(coverLetterText || "")
     .trim()
     .split(/\n\s*\n/)
     .map((p) => p.trim())
     .filter(Boolean);
+  while (paragraphs.length && /^dear\s+[^,\n]{1,60}[,:]?$/i.test(paragraphs[0])) {
+    paragraphs.shift();
+  }
+  if (paragraphs.length && /^dear\s+[^,\n]{1,60}[,:]\s+/i.test(paragraphs[0])) {
+    paragraphs[0] = paragraphs[0].replace(/^dear\s+[^,\n]{1,60}[,:]\s+/i, "").trim();
+  }
   if (paragraphs.length === 0) {
     paragraphs.push(`Thank you for considering my application for the ${title} role at ${company}.`);
   }
@@ -671,7 +688,7 @@ export async function buildCoverLetterPdfBytes(
     if (resume?.contact?.location) contactSegs.push({ text: resume.contact.location });
     if (resume?.contact?.phone) {
       if (contactSegs.length) contactSegs.push({ text: " | " });
-      if (resume?.contact?.phone_prefix) contactSegs.push({ text: resume.contact.phone_prefix });
+      if (resume?.contact?.phone_prefix) contactSegs.push({ text: `${resume.contact.phone_prefix.trim()} ` });
       contactSegs.push({
         text: resume.contact.phone,
         url: resume?.contact?.phone_url || "",

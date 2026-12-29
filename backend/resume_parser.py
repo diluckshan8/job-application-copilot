@@ -121,6 +121,7 @@ def _extract_pdf_details(raw_bytes: bytes) -> tuple[str, list[str], list[dict[st
     page_h = 841.89
     serif_chars = 0
     sans_chars = 0
+    garamond_chars = 0
     all_left_xs: list[float] = []
     first_line_x: float | None = None
     urls: list[str] = []
@@ -137,7 +138,7 @@ def _extract_pdf_details(raw_bytes: bytes) -> tuple[str, list[str], list[dict[st
         spans: list[dict[str, Any]] = []
 
         def visitor(text: str, cm: list[float], tm: list[float], font_dict: Any, font_size: float) -> None:
-            nonlocal serif_chars, sans_chars
+            nonlocal serif_chars, sans_chars, garamond_chars
             if not text or not text.strip():
                 return
             m = _mult_matrix(tm, cm)
@@ -145,6 +146,8 @@ def _extract_pdf_details(raw_bytes: bytes) -> tuple[str, list[str], list[dict[st
             eff_sz = abs(float(font_size) * (float(m[3]) or float(m[0]) or 1.0)) or 10.0
             base_font = str(font_dict.get("/BaseFont", "")) if isinstance(font_dict, dict) else ""
             cleaned = text.strip()
+            if "garamond" in base_font.lower():
+                garamond_chars += len(cleaned)
             if _SERIF_FONT_RE.search(base_font):
                 serif_chars += len(cleaned)
             elif base_font:
@@ -238,10 +241,12 @@ def _extract_pdf_details(raw_bytes: bytes) -> tuple[str, list[str], list[dict[st
     margin_l_pt = min((x for x in all_left_xs if 12.0 <= x <= 90.0), default=36.0)
     is_letter = abs(page_w - 612.0) < 10.0 and abs(page_h - 792.0) < 10.0
     header_centered = first_line_x is not None and first_line_x > margin_l_pt + 28.0
+    total_font_chars = max(1, serif_chars + sans_chars)
     format_profile: dict[str, Any] = {
         "page_size": "letter" if is_letter else "a4",
         "margin_h_mm": round(max(9.0, min(18.0, margin_l_pt * 25.4 / 72.0)), 1),
         "font_family": "serif" if serif_chars >= sans_chars and serif_chars > 0 else "sans",
+        "font_name": "garamond" if garamond_chars / total_font_chars >= 0.25 else "",
         "header_align": "center" if header_centered else "left",
         "header_divider": not header_centered,
         "link_underline": False,
@@ -851,7 +856,7 @@ def _heuristic_parse_resume(
                 ):
                     location = location or p
             continue
-        if len(line) > 90:
+        if summary_fallback or len(line) > 90 or line.endswith("."):
             summary_fallback.append(line)
             continue
         if not headline and not _PHONE_RE.search(line) and len(line) <= 100:
@@ -892,6 +897,10 @@ def _heuristic_parse_resume(
     fmt.setdefault("show_summary_heading", has_summary_heading)
     if section_headings:
         fmt["section_headings"] = section_headings
+        present = list(section_headings.keys())
+        if summary and "summary" not in present:
+            present.insert(0, "summary")
+        fmt["present_sections"] = present
     if any(" : " in s for s in sections["skills"]):
         fmt["skill_colon_style"] = " : "
 
@@ -1225,27 +1234,35 @@ def parse_and_save_master_resume(
         heuristic = _heuristic_parse_resume(text, urls, link_anchors, format_profile)
         parser_mode = "deterministic_parser"
 
-        status = ollama_manager.get_status()
-        if not status["ollama_reachable"] and not os.getenv("PYTEST_CURRENT_TEST"):
-            if ollama_manager.ensure_server_running(timeout_seconds=4.0):
-                status = ollama_manager.get_status()
+        # When the coordinate-aware deterministic parser already extracted structured sections,
+        # keep it verbatim so a small local LLM never drops bullets/skills or invents new sections.
+        has_structured_sections = len(heuristic.get("experience", [])) >= 1 and (
+            len(heuristic.get("skills", [])) >= 1 or len(heuristic.get("education", [])) >= 1
+        )
+        if has_structured_sections:
+            structured = _normalize_resume_schema(heuristic)
+        else:
+            status = ollama_manager.get_status()
+            if not status["ollama_reachable"] and not os.getenv("PYTEST_CURRENT_TEST"):
+                if ollama_manager.ensure_server_running(timeout_seconds=4.0):
+                    status = ollama_manager.get_status()
 
-        if status["ollama_reachable"] and status["model_installed"]:
-            try:
-                llm_raw = _call_ollama_parse(text, urls)
-                structured = _merge_and_validate_resume(llm_raw, heuristic)
-                parser_mode = "ollama"
-            except Exception as exc:
+            if status["ollama_reachable"] and status["model_installed"]:
+                try:
+                    llm_raw = _call_ollama_parse(text, urls)
+                    structured = _merge_and_validate_resume(llm_raw, heuristic)
+                    parser_mode = "ollama"
+                except Exception as exc:
+                    structured = _normalize_resume_schema(heuristic)
+                    warnings.append(
+                        f"Ollama structuring failed ({type(exc).__name__}); used deterministic section parser."
+                    )
+            else:
                 structured = _normalize_resume_schema(heuristic)
                 warnings.append(
-                    f"Ollama structuring failed ({type(exc).__name__}); used deterministic section parser."
+                    "Local Ollama model is not ready yet; used deterministic resume parser. "
+                    "Re-upload once Ollama finishes loading for LLM-assisted structuring."
                 )
-        else:
-            structured = _normalize_resume_schema(heuristic)
-            warnings.append(
-                "Local Ollama model is not ready yet; used deterministic resume parser. "
-                "Re-upload once Ollama finishes loading for LLM-assisted structuring."
-            )
 
     # Archive original upload safely (gitignored).
     uploads_dir.mkdir(parents=True, exist_ok=True)

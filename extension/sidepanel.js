@@ -716,6 +716,7 @@ el.tailorForm.addEventListener("submit", async (event) => {
         jdText,
         title,
         company,
+        url: listingUrl,
       });
       setProgress("", 0, false);
 

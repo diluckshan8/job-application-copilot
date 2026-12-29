@@ -81,16 +81,19 @@ _JINJA_ENV.filters["linkify_inline"] = _linkify_inline
 def _resolve_format_profile(resume: dict[str, Any]) -> dict[str, Any]:
     raw = resume.get("format_profile") if isinstance(resume.get("format_profile"), dict) else {}
     headings = raw.get("section_headings") if isinstance(raw.get("section_headings"), dict) else {}
+    present = raw.get("present_sections") if isinstance(raw.get("present_sections"), list) else None
     return {
         "page_size": "letter" if raw.get("page_size") == "letter" else "A4",
         "margin_h_mm": float(raw["margin_h_mm"]) if raw.get("margin_h_mm") else None,
         "font_family": "serif" if raw.get("font_family") == "serif" else "sans",
+        "font_name": str(raw.get("font_name") or "").lower(),
         "header_align": "center" if raw.get("header_align") == "center" else "left",
         "header_divider": bool(raw.get("header_divider", True)),
         "link_underline": bool(raw.get("link_underline", True)),
         "show_summary_heading": bool(raw.get("show_summary_heading", True)),
         "two_column_headers": bool(raw.get("two_column_headers", False)),
         "skill_colon_style": str(raw.get("skill_colon_style") or ": "),
+        "present_sections": set(present) if present else None,
         "section_headings": {
             "summary": headings.get("summary") or "Summary",
             "skills": headings.get("skills") or "Technical Skills",
@@ -100,6 +103,58 @@ def _resolve_format_profile(resume: dict[str, Any]) -> dict[str, Any]:
             "certifications": headings.get("certifications") or "Certifications",
         },
     }
+
+
+SERIF_RESUME_STYLE_PRESETS: list[dict[str, float]] = [
+    {
+        "margin_v_mm": 12.0,
+        "margin_h_mm": 12.7,
+        "base_pt": 11.0,
+        "small_pt": 10.6,
+        "heading_pt": 11.5,
+        "name_pt": 17.5,
+        "line_height": 1.24,
+        "section_gap_pt": 11.0,
+        "item_gap_pt": 9.5,
+        "bullet_gap_pt": 2.0,
+    },
+    {
+        "margin_v_mm": 11.0,
+        "margin_h_mm": 12.0,
+        "base_pt": 10.5,
+        "small_pt": 10.0,
+        "heading_pt": 11.0,
+        "name_pt": 16.5,
+        "line_height": 1.21,
+        "section_gap_pt": 9.5,
+        "item_gap_pt": 8.0,
+        "bullet_gap_pt": 1.8,
+    },
+    {
+        "margin_v_mm": 10.0,
+        "margin_h_mm": 11.2,
+        "base_pt": 10.0,
+        "small_pt": 9.5,
+        "heading_pt": 10.5,
+        "name_pt": 16.0,
+        "line_height": 1.18,
+        "section_gap_pt": 8.5,
+        "item_gap_pt": 6.5,
+        "bullet_gap_pt": 1.5,
+    },
+    {
+        "margin_v_mm": 9.0,
+        "margin_h_mm": 10.5,
+        "base_pt": 9.4,
+        "small_pt": 8.9,
+        "heading_pt": 10.0,
+        "name_pt": 15.0,
+        "line_height": 1.15,
+        "section_gap_pt": 7.5,
+        "item_gap_pt": 5.5,
+        "bullet_gap_pt": 1.2,
+    },
+]
 
 RESUME_STYLE_PRESETS: list[dict[str, float]] = [
     {
@@ -160,9 +215,20 @@ COVER_LETTER_STYLE_PRESETS: list[dict[str, float]] = [
 
 
 def sanitize_slug(text: str, max_len: int = 40) -> str:
-    """Turn company or role strings into safe lowercase filename slugs."""
+    """Turn name, company, or role strings into safe lowercase filename slugs."""
     slug = re.sub(r"[^a-zA-Z0-9]+", "_", text.strip().lower()).strip("_")
     return (slug[:max_len].strip("_")) or "document"
+
+
+def build_document_filename(resume: dict[str, Any], company: str, title: str, kind: str) -> str:
+    """Build <first_name>_<position>_<kind>.pdf (e.g. diluckshan_ai_engineer_resume.pdf)."""
+    raw_name = str(resume.get("contact", {}).get("name", "") or "").strip()
+    first_token = raw_name.split()[0] if raw_name else ""
+    first_slug = sanitize_slug(first_token, max_len=24) if first_token else ""
+    if not first_slug or first_slug in ("candidate", "document"):
+        first_slug = sanitize_slug(company, max_len=24)
+    role_slug = sanitize_slug(title, max_len=48)
+    return f"{first_slug}_{role_slug}_{kind}.pdf"
 
 
 def collect_expected_resume_links(resume: dict[str, Any]) -> list[str]:
@@ -264,7 +330,7 @@ def _render_html_to_pdf(html: str, output_path: Path) -> None:
     from weasyprint import HTML
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    HTML(string=html).write_pdf(str(output_path))
+    HTML(string=html, base_url=str(TEMPLATES_DIR)).write_pdf(str(output_path))
 
 
 def _trim_one_trailing_bullet(resume: dict[str, Any]) -> bool:
@@ -288,15 +354,16 @@ def build_resume_pdf(
 ) -> tuple[Path, PDFVerification]:
     """Render resume strictly within max_pages (default 2) with all hyperlinks verified."""
     template = _JINJA_ENV.get_template("resume.html")
-    filename = f"{sanitize_slug(company)}_{sanitize_slug(title)}_resume.pdf"
+    filename = build_document_filename(resume, company, title, "resume")
     pdf_path = output_dir / filename
     expected_links = collect_expected_resume_links(resume)
 
     working_resume = copy.deepcopy(resume)
     fmt = _resolve_format_profile(working_resume)
+    presets = SERIF_RESUME_STYLE_PRESETS if fmt["font_family"] == "serif" else RESUME_STYLE_PRESETS
     verification: PDFVerification | None = None
 
-    for preset_idx, base_style in enumerate(RESUME_STYLE_PRESETS):
+    for preset_idx, base_style in enumerate(presets):
         style = dict(base_style)
         if fmt["margin_h_mm"] is not None and preset_idx == 0:
             style["margin_h_mm"] = fmt["margin_h_mm"]
@@ -307,7 +374,7 @@ def build_resume_pdf(
             return pdf_path, verification
 
     # Extreme overflow fallback: trim oldest trailing bullets while preserving all links.
-    tightest_style = RESUME_STYLE_PRESETS[-1]
+    tightest_style = presets[-1]
     while verification is not None and not verification.within_page_limit:
         if not _trim_one_trailing_bullet(working_resume):
             break
@@ -317,7 +384,7 @@ def build_resume_pdf(
             pdf_path,
             expected_links,
             max_pages=max_pages,
-            css_preset_used=len(RESUME_STYLE_PRESETS) - 1,
+            css_preset_used=len(presets) - 1,
         )
 
     assert verification is not None
@@ -334,11 +401,16 @@ def build_cover_letter_pdf(
 ) -> tuple[Path, PDFVerification]:
     """Render a concise 1-page cover letter PDF with intact contact hyperlinks."""
     template = _JINJA_ENV.get_template("cover_letter.html")
-    filename = f"{sanitize_slug(company)}_{sanitize_slug(title)}_cover_letter.pdf"
+    filename = build_document_filename(resume, company, title, "cover_letter")
     pdf_path = output_dir / filename
     expected_links = collect_expected_cover_letter_links(resume)
 
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", cover_letter_text.strip()) if p.strip()]
+    # Strip duplicate leading salutation (template already renders "Dear Hiring Team,").
+    while paragraphs and re.match(r"^dear\s+[^,\n]{1,60}[,:]?$", paragraphs[0], re.IGNORECASE):
+        paragraphs.pop(0)
+    if paragraphs and re.match(r"^dear\s+[^,\n]{1,60}[,:]\s+", paragraphs[0], re.IGNORECASE):
+        paragraphs[0] = re.sub(r"^dear\s+[^,\n]{1,60}[,:]\s+", "", paragraphs[0], flags=re.IGNORECASE).strip()
     if not paragraphs:
         paragraphs = [f"Thank you for considering my application for the {title} role at {company}."]
 

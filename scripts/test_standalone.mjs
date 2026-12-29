@@ -10,7 +10,10 @@ import { DEFAULT_MASTER_RESUME, summarizeMasterResume } from "../extension/stand
 import {
   buildDeterministicCoverLetter,
   computeKeywordCoverage,
+  detectCandidateCountry,
+  detectTargetCountry,
   enforceResumeIntegrity,
+  ensureVisaSponsorshipNote,
   extractKeywords,
   resumeToPlainText,
 } from "../extension/standalone/skills_lexicon.js";
@@ -63,6 +66,7 @@ const resumeOut = await buildResumePdfBytes(
   "Senior Backend Engineer",
   2
 );
+assert(resumeOut.filename === "alex_senior_backend_engineer_resume.pdf", `Unexpected filename: ${resumeOut.filename}`);
 assert(resumeOut.verification.page_count === 2, `Expected 2 pages, got ${resumeOut.verification.page_count}`);
 assert(resumeOut.verification.all_links_preserved, "Resume links not all preserved!");
 
@@ -83,6 +87,7 @@ const clOut = await buildCoverLetterPdfBytes(
   buildDeterministicCoverLetter(DEFAULT_MASTER_RESUME, "Acme Cloud Labs", "Senior Backend Engineer", cov.matched),
   1
 );
+assert(clOut.filename === "alex_senior_backend_engineer_cover_letter.pdf", `Unexpected CL filename: ${clOut.filename}`);
 assert(clOut.verification.page_count === 1, `Expected 1 page cover letter, got ${clOut.verification.page_count}`);
 assert(clOut.verification.all_links_preserved);
 
@@ -270,6 +275,17 @@ assert(layoutClOut.verification.all_links_preserved, "Layout cover letter droppe
 console.log(
   `   OK (layout resume: ${layoutPdfOut.verification.page_count}p, ${layoutPdfOut.verification.verified_links.length}/${layoutPdfOut.verification.expected_links.length} links; cover letter: ${layoutClOut.verification.page_count}p, ${layoutClOut.verification.verified_links.length}/${layoutClOut.verification.expected_links.length} links)`
 );
+
+console.log("7. Testing international visa sponsorship note detection...");
+const slResume = { ...DEFAULT_MASTER_RESUME, contact: { ...DEFAULT_MASTER_RESUME.contact, location: "Colombo, Sri Lanka" } };
+assert.equal(detectCandidateCountry(slResume), "Sri Lanka");
+assert.equal(detectTargetCountry("Senior Engineer based in Singapore.", "Senior Engineer", "Acme", "https://www.jobstreet.com.sg/job/1"), "Singapore");
+assert.equal(detectTargetCountry("AI Fullstack Engineer in Jakarta, Indonesia", "AI Engineer", "Eka Hospital", ""), "Indonesia");
+const abroadCl = ensureVisaSponsorshipNote("I am applying for the role.\n\nSincerely,\nCandidate", "Sri Lanka", "Singapore");
+assert(abroadCl.includes("currently based in Sri Lanka") && abroadCl.includes("visa sponsorship") && abroadCl.includes("Singapore"));
+const localCl = ensureVisaSponsorshipNote("I am applying for the role.\n\nSincerely,\nCandidate", "Sri Lanka", "Sri Lanka");
+assert(!localCl.includes("sponsorship"));
+console.log("   OK");
 
 fs.rmSync(tmpDir, { recursive: true, force: true });
 console.log("\nALL STANDALONE EXTENSION TESTS PASSED!");

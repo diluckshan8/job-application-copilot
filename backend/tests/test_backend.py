@@ -579,6 +579,7 @@ def test_format_profile_and_all_links_preserved_in_cv_and_cover_letter(tmp_path:
     resume_pdf, r_ver = pdf_builder.build_resume_pdf(
         synthetic, "Acme Corp", "Senior Java Engineer", output_dir=tmp_path
     )
+    assert resume_pdf.name == "jordan_senior_java_engineer_resume.pdf"
     assert r_ver.within_page_limit is True
     assert r_ver.all_links_preserved is True
     for expected in (
@@ -595,11 +596,27 @@ def test_format_profile_and_all_links_preserved_in_cv_and_cover_letter(tmp_path:
         synthetic,
         "Acme Corp",
         "Senior Java Engineer",
-        "I am applying for the Senior Java Engineer role at Acme Corp.\n\nThank you for your time.",
+        "Dear Hiring Manager,\n\nI am applying for the Senior Java Engineer role at Acme Corp.\n\nThank you for your time.",
         output_dir=tmp_path,
     )
+    assert cl_pdf.name == "jordan_senior_java_engineer_cover_letter.pdf"
     assert c_ver.within_page_limit is True
     assert c_ver.all_links_preserved is True
+    # Ensure duplicate "Dear Hiring Manager," salutation was stripped.
+    from pypdf import PdfReader as _PdfReader
+    cl_text = "\n".join(p.extract_text() or "" for p in _PdfReader(str(cl_pdf)).pages)
+    assert cl_text.lower().count("dear ") == 1
+
+    # Verify visa sponsorship detection for international vs domestic jobs.
+    import ats_engine
+    sl_res = {"contact": {"location": "Colombo, Sri Lanka"}}
+    assert ats_engine.detect_candidate_country(sl_res) == "Sri Lanka"
+    assert ats_engine.detect_target_country("Backend role in Singapore", "Engineer", "Acme", "https://foundit.sg/j") == "Singapore"
+    assert ats_engine.detect_target_country("Fullstack AI role at Eka Hospital, Jakarta", "AI Engineer", "Eka Hospital", "") == "Indonesia"
+    intl_cl = ats_engine.ensure_visa_sponsorship_note("Body.\n\nSincerely,\nJordan", "Sri Lanka", "Singapore")
+    assert "currently based in Sri Lanka" in intl_cl and "visa sponsorship" in intl_cl and "Singapore" in intl_cl
+    local_cl = ats_engine.ensure_visa_sponsorship_note("Body.\n\nSincerely,\nJordan", "Sri Lanka", "Sri Lanka")
+    assert "sponsorship" not in local_cl
     for expected in (
         "https://wa.me/6590001111",
         "mailto:jordan.lim@example.sg",

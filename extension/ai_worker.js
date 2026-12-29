@@ -7,6 +7,8 @@ import {
   buildDeterministicSummary,
   chunkText,
   computeKeywordCoverage,
+  detectCandidateCountry,
+  detectTargetCountry,
   enforceResumeIntegrity,
   extractKeywords,
   lexicalSimilarityScore,
@@ -307,13 +309,21 @@ function extractJsonObject(raw) {
   }
 }
 
-async function runLlmTailor(masterResume, jdText, title, company, matchedKeywords) {
+async function runLlmTailor(masterResume, jdText, title, company, matchedKeywords, url = "") {
   let pipe = await getLlmPipeline();
+  const candidateCountry = detectCandidateCountry(masterResume);
+  const targetCountry = detectTargetCountry(jdText, title, company, url);
+  const sponsorshipNote =
+    candidateCountry &&
+    targetCountry &&
+    candidateCountry.toLowerCase().replace(/^the\s+/, "") !==
+      targetCountry.toLowerCase().replace(/^the\s+/, "")
+      ? ` In the cover letter, clearly mention that the candidate is currently based in ${candidateCountry} and needs visa sponsorship to relocate to ${targetCountry} upon receiving an offer.`
+      : "";
   const messages = [
     {
       role: "system",
-      content:
-        "You are a concise engineering resume editor. Rewrite ONLY the summary and write a factual 3-paragraph cover letter. Never invent numbers, employers, or degrees. No em-dashes or cliches. Reply strictly in JSON: {\"summary\":\"...\",\"cover_letter\":\"...\"}",
+      content: `You are a concise engineering resume editor. Rewrite ONLY the summary and write a factual 3-paragraph cover letter (do not include a Dear salutation). Never invent numbers, employers, or degrees. No em-dashes or cliches.${sponsorshipNote} Reply strictly in JSON: {"summary":"...","cover_letter":"..."}`,
     },
     {
       role: "user",
@@ -356,8 +366,10 @@ async function runLlmTailor(masterResume, jdText, title, company, matchedKeyword
   return extractJsonObject(content);
 }
 
-async function handleTailorAndScore({ id, masterResume, jdText, title, company }) {
+async function handleTailorAndScore({ id, masterResume, jdText, title, company, url = "" }) {
   const jdKeywords = extractKeywords(jdText);
+  const candidateCountry = detectCandidateCountry(masterResume);
+  const targetCountry = detectTargetCountry(jdText, title, company, url);
   const beforeText = resumeToPlainText(masterResume);
   const kwBefore = computeKeywordCoverage(beforeText, jdKeywords);
   const semBefore = await computeSemanticScore(beforeText, jdText);
@@ -376,7 +388,8 @@ async function handleTailorAndScore({ id, masterResume, jdText, title, company }
       jdText,
       title,
       company,
-      kwBefore.matched
+      kwBefore.matched,
+      url
     );
     const enforced = enforceResumeIntegrity(
       masterResume,
@@ -385,7 +398,8 @@ async function handleTailorAndScore({ id, masterResume, jdText, title, company }
       jdText,
       title,
       company,
-      kwBefore.matched
+      kwBefore.matched,
+      url
     );
     tailoredResume = enforced.tailoredResume;
     coverLetterText = enforced.coverLetterText;
@@ -405,7 +419,9 @@ async function handleTailorAndScore({ id, masterResume, jdText, title, company }
       masterResume,
       company,
       title,
-      kwBefore.matched
+      kwBefore.matched,
+      candidateCountry,
+      targetCountry
     );
   }
 

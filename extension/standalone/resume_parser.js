@@ -705,7 +705,7 @@ export function heuristicParseResume(text, urls = [], linkAnchors = [], layout =
       }
       continue;
     }
-    if (line.length > 90) {
+    if (summaryFallbackLines.length > 0 || line.length > 90 || line.endsWith(".")) {
       summaryFallbackLines.push(line);
       continue;
     }

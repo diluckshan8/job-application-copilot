@@ -403,7 +403,96 @@ export function buildDeterministicSummary(masterResume, title, matchedKeywords) 
   return combined;
 }
 
-export function buildDeterministicCoverLetter(masterResume, company, title, matchedKeywords) {
+const COUNTRY_PATTERNS = [
+  ["Sri Lanka", /\b(?:sri\s+lanka|colombo|kandy|galle)\b|\.lk\b/gi],
+  ["Singapore", /\b(?:singapore|sg\b|sgd|foundit\.sg|jobstreet\.com\.sg)\b|\.sg\b/gi],
+  ["Indonesia", /\b(?:indonesia|jakarta|bali|surabaya|bandung|tangerang|bekasi|eka\s+hospital)\b|\.id\b/gi],
+  ["United Kingdom", /\b(?:united\s+kingdom|london|manchester|edinburgh|birmingham|bristol|uk\b)\b|\.co\.uk\b/gi],
+  ["the United Arab Emirates", /\b(?:united\s+arab\s+emirates|dubai|abu\s+dhabi|uae\b)\b|\.ae\b/gi],
+  ["the United States", /\b(?:united\s+states|usa\b|new\s+york|san\s+francisco|seattle|austin|boston|chicago|california)\b/gi],
+  ["Australia", /\b(?:australia|sydney|melbourne|brisbane|perth|adelaide)\b|\.com\.au\b/gi],
+  ["Germany", /\b(?:germany|berlin|munich|frankfurt|hamburg)\b|\.de\b/gi],
+  ["the Netherlands", /\b(?:netherlands|amsterdam|rotterdam|utrecht|eindhoven)\b|\.nl\b/gi],
+  ["Canada", /\b(?:canada|toronto|vancouver|montreal|ottawa|calgary)\b|\.ca\b/gi],
+  ["Malaysia", /\b(?:malaysia|kuala\s+lumpur|penang|cyberjaya|selangor)\b|\.com\.my\b/gi],
+  ["Japan", /\b(?:japan|tokyo|osaka|kyoto)\b|\.jp\b/gi],
+  ["Ireland", /\b(?:ireland|dublin|cork|galway)\b|\.ie\b/gi],
+  ["Sweden", /\b(?:sweden|stockholm|gothenburg)\b|\.se\b/gi],
+  ["Switzerland", /\b(?:switzerland|zurich|geneva|basel)\b|\.ch\b/gi],
+  ["France", /\b(?:france|paris|lyon)\b|\.fr\b/gi],
+  ["New Zealand", /\b(?:new\s+zealand|auckland|wellington)\b|\.co\.nz\b/gi],
+  ["India", /\b(?:india|bengaluru|bangalore|mumbai|hyderabad|chennai|pune|delhi)\b|\.in\b/gi],
+  ["Hong Kong", /\b(?:hong\s+kong)\b|\.hk\b/gi],
+  ["Qatar", /\b(?:qatar|doha)\b|\.qa\b/gi],
+  ["Saudi Arabia", /\b(?:saudi\s+arabia|riyadh|jeddah)\b|\.sa\b/gi],
+];
+
+export function detectCandidateCountry(resume) {
+  const location = String(resume?.contact?.location || "").trim();
+  if (!location) return "";
+  for (const [country, regex] of COUNTRY_PATTERNS) {
+    regex.lastIndex = 0;
+    if (regex.test(location)) return country;
+  }
+  const parts = location.split(",").map((p) => p.trim()).filter(Boolean);
+  return parts.length >= 2 ? parts.at(-1) : "";
+}
+
+export function detectTargetCountry(jdText, title = "", company = "", url = "") {
+  const haystack = `${title}\n${company}\n${url}\n${String(jdText || "").slice(0, 3500)}`;
+  let bestCountry = "";
+  let bestHits = 0;
+  for (const [country, regex] of COUNTRY_PATTERNS) {
+    const matches = haystack.match(regex);
+    const hits = matches ? matches.length : 0;
+    if (hits > bestHits) {
+      bestHits = hits;
+      bestCountry = country;
+    }
+  }
+  return bestCountry;
+}
+
+export function ensureVisaSponsorshipNote(coverLetter, candidateCountry, targetCountry) {
+  if (!candidateCountry || !targetCountry) return coverLetter;
+  const norm = (s) => s.toLowerCase().replace(/^the\s+/, "").trim();
+  if (norm(candidateCountry) === norm(targetCountry)) return coverLetter;
+
+  const lower = String(coverLetter || "").toLowerCase();
+  if (lower.includes("sponsorship") && lower.includes(candidateCountry.toLowerCase())) {
+    return coverLetter;
+  }
+
+  const note = `I am currently based in ${candidateCountry} and would require visa sponsorship upon receiving an offer to relocate to ${targetCountry}.`;
+  const paragraphs = String(coverLetter || "")
+    .trim()
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (paragraphs.length === 0) return note;
+  if (/^(?:sincerely|best\s+regards|kind\s+regards|regards|warm\s+regards)\b/i.test(paragraphs.at(-1))) {
+    paragraphs.splice(paragraphs.length - 1, 0, note);
+  } else {
+    paragraphs.push(note);
+  }
+  return paragraphs.join("\n\n");
+}
+
+function stripLeadingSalutation(text) {
+  return String(text || "")
+    .trim()
+    .replace(/^dear\s+[^,\n]{1,60}[,:]\s*(?:\n+\s*)?/i, "")
+    .trim();
+}
+
+export function buildDeterministicCoverLetter(
+  masterResume,
+  company,
+  title,
+  matchedKeywords,
+  candidateCountry = "",
+  targetCountry = ""
+) {
   const name = masterResume?.contact?.name || "Candidate";
   const roles = masterResume?.experience || [];
   const recent = roles[0] || {};
@@ -428,7 +517,8 @@ export function buildDeterministicCoverLetter(masterResume, company, title, matc
   }
   const p2 = p2Parts.length > 0 ? p2Parts.join(" ") : sanitizeProse(masterResume?.summary || "");
   const p3 = `I would welcome the chance to discuss how this experience maps to ${company}'s technical roadmap for the ${title} position. Thank you for your time and consideration.\n\nSincerely,\n${name}`;
-  return sanitizeProse(`${p1}\n\n${p2}\n\n${p3}`);
+  const letter = sanitizeProse(`${p1}\n\n${p2}\n\n${p3}`);
+  return ensureVisaSponsorshipNote(letter, candidateCountry, targetCountry);
 }
 
 export function enforceResumeIntegrity(
@@ -438,11 +528,14 @@ export function enforceResumeIntegrity(
   jdText,
   title,
   company,
-  matchedKeywords
+  matchedKeywords,
+  url = ""
 ) {
   const tailored = structuredClone(masterResume);
   const warnings = [];
   const masterNumbers = extractNumbers(resumeToPlainText(masterResume));
+  const candidateCountry = detectCandidateCountry(masterResume);
+  const targetCountry = detectTargetCountry(jdText, title, company, url);
 
   // 1. Summary
   const rawSummary = llmPayload?.summary;
@@ -473,18 +566,32 @@ export function enforceResumeIntegrity(
   let coverLetter;
   const rawCl = llmPayload?.cover_letter;
   if (typeof rawCl === "string" && rawCl.trim().length >= 120 && rawCl.trim().length <= 2600) {
-    const cleanedCl = sanitizeProse(rawCl).replaceAll("\r\n", "\n");
+    const cleanedCl = stripLeadingSalutation(sanitizeProse(rawCl).replaceAll("\r\n", "\n"));
     const inventedCl = [...extractNumbers(cleanedCl)].filter((n) => !masterNumbers.has(n));
     if (inventedCl.length > 0) {
       warnings.push(
         `Replaced cover letter containing unverified numbers (${inventedCl.join(", ")}).`
       );
-      coverLetter = buildDeterministicCoverLetter(masterResume, company, title, matchedKeywords);
+      coverLetter = buildDeterministicCoverLetter(
+        masterResume,
+        company,
+        title,
+        matchedKeywords,
+        candidateCountry,
+        targetCountry
+      );
     } else {
-      coverLetter = cleanedCl;
+      coverLetter = ensureVisaSponsorshipNote(cleanedCl, candidateCountry, targetCountry);
     }
   } else {
-    coverLetter = buildDeterministicCoverLetter(masterResume, company, title, matchedKeywords);
+    coverLetter = buildDeterministicCoverLetter(
+      masterResume,
+      company,
+      title,
+      matchedKeywords,
+      candidateCountry,
+      targetCountry
+    );
   }
 
   return { tailoredResume: tailored, coverLetterText: coverLetter, warnings };

@@ -8,6 +8,32 @@
 import { PDFDocument, StandardFonts, rgb } from "../vendor/pdf-lib.js";
 import { addLinkAnnotation, makeSafeText, normalizeUri, verifyPdfBytes } from "./pdf_common.js";
 
+let cachedGaramondBytes = null;
+async function loadGaramondFontBytes() {
+  if (cachedGaramondBytes !== null) return cachedGaramondBytes;
+  try {
+    const names = ["EBGaramond-Regular.ttf", "EBGaramond-Bold.ttf", "EBGaramond-Italic.ttf"];
+    const loadOne = async (fname) => {
+      const url = new URL(`../vendor/fonts/${fname}`, import.meta.url);
+      if (url.protocol === "file:") {
+        const fs = await import("node:fs");
+        return new Uint8Array(fs.readFileSync(url));
+      }
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      return new Uint8Array(await resp.arrayBuffer());
+    };
+    const [regular, bold, italic] = await Promise.all(names.map(loadOne));
+    const fkMod = await import("../vendor/fontkit.js");
+    const fontkit = fkMod.default || fkMod;
+    cachedGaramondBytes = { fontkit, regular, bold, italic };
+    return cachedGaramondBytes;
+  } catch {
+    cachedGaramondBytes = false;
+    return false;
+  }
+}
+
 const BLACK = rgb(0, 0, 0);
 const LAYOUT_VERSION = 1;
 const BULLET_GLYPHS = new Set(["●", "•", "▪", "◦", "■", "‣", "∙", "·", "-", "–", "*", "➢", "►", "❖", "✓", "o"]);
@@ -101,6 +127,7 @@ function classifyFont(name, family) {
   return {
     bold: /bold|black|heavy|semibold|demi/i.test(name),
     italic: /italic|oblique/i.test(name),
+    garamond: /garamond/i.test(name),
     serif: SERIF_HINT.test(name) || (!name && /serif/i.test(family) && !/sans/i.test(family)) || (/^serif$/i.test(family) && !/sans|arial|helvetica|calibri|verdana|segoe|roboto|inter|lato|open/i.test(name)),
   };
 }
@@ -137,7 +164,7 @@ function lineItemsToWords(lineItems) {
       continue;
     }
     if (!cur) {
-      cur = { t: "", x1: c.x1, x2: c.x2, s: c.size, b: c.font.bold, i: c.font.italic, serif: c.font.serif };
+      cur = { t: "", x1: c.x1, x2: c.x2, s: c.size, b: c.font.bold, i: c.font.italic, serif: c.font.serif, garamond: c.font.garamond };
     }
     cur.t += c.ch;
     cur.x2 = c.x2;
@@ -254,7 +281,9 @@ export async function extractPdfLayout(pdfDoc, OPS) {
   const allWords = rawLines.flatMap((l) => l.words);
   const bodySize = weightedMode(allWords.map((w) => [w.s, w.t.length]), 0.5) || 10;
   const serifWeight = allWords.reduce((acc, w) => acc + (w.serif ? w.t.length : -w.t.length), 0);
+  const garamondWeight = allWords.reduce((acc, w) => acc + (w.garamond ? w.t.length : 0), 0);
   const family = serifWeight >= 0 ? "serif" : "sans";
+  const fontName = garamondWeight > allWords.reduce((acc, w) => acc + w.t.length, 0) * 0.25 ? "garamond" : "";
   const marginL = weightedMode(rawLines.map((l) => [l.words[0].x1, 1]), 1) ?? 36;
   const marginR = Math.max(...rawLines.map((l) => l.words.at(-1).x2).filter((x) => x <= pageWidth - 4));
   const contentW = marginR - marginL;
@@ -449,6 +478,7 @@ export async function extractPdfLayout(pdfDoc, OPS) {
     topNext,
     bottom,
     family,
+    fontName,
     bodySize,
     leadingRatio,
     calibSamples: calibSamples.toSorted((a, b) => b.text.length - a.text.length).slice(0, 40),
@@ -483,7 +513,22 @@ export function layoutLinkAnchors(layout) {
 
 // ---------------------------------------------------------------- rendering
 
-async function embedFamily(pdfDoc, family) {
+async function embedFamily(pdfDoc, family, fontName = "") {
+  if (fontName === "garamond") {
+    const g = await loadGaramondFontBytes();
+    if (g) {
+      pdfDoc.registerFontkit(g.fontkit);
+      const [regular, bold, italic] = await Promise.all([
+        pdfDoc.embedFont(g.regular, { subset: true }),
+        pdfDoc.embedFont(g.bold, { subset: true }),
+        pdfDoc.embedFont(g.italic, { subset: true }),
+      ]);
+      const boldItalic = bold;
+      const pick = (w) => (w.b && w.i ? boldItalic : w.b ? bold : w.i ? italic : regular);
+      const safe = makeSafeText(regular);
+      return { regular, bold, italic, boldItalic, pick, safe };
+    }
+  }
   const names =
     family === "serif"
       ? [StandardFonts.TimesRoman, StandardFonts.TimesRomanBold, StandardFonts.TimesRomanItalic, StandardFonts.TimesRomanBoldItalic]
@@ -760,7 +805,7 @@ export async function renderLayoutResume(layout, { summaryText = "", reorderBull
 
   const attempt = async (scale) => {
     const pdfDoc = await PDFDocument.create();
-    const fonts = await embedFamily(pdfDoc, layout.family);
+    const fonts = await embedFamily(pdfDoc, layout.family, layout.fontName);
     const calib = computeCalibration(layout, fonts);
     const blocks = prepareResumeBlocks(layout, { summaryText, reorderBullets, dropIds });
     const r = createRenderer(pdfDoc, layout, fonts, scale, calib);
@@ -823,7 +868,7 @@ export async function renderLayoutCoverLetter(layout, { company, title, paragrap
   let best = null;
   for (let i = 0; i < SCALES.length; i += 1) {
     const pdfDoc = await PDFDocument.create();
-    const fonts = await embedFamily(pdfDoc, layout.family);
+    const fonts = await embedFamily(pdfDoc, layout.family, layout.fontName);
     const calib = computeCalibration(layout, fonts);
     const r = createRenderer(pdfDoc, layout, fonts, SCALES[i], calib);
     r.start();

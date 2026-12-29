@@ -619,11 +619,99 @@ def _build_deterministic_summary(
     return combined
 
 
+_COUNTRY_PATTERNS: list[tuple[str, str]] = [
+    ("Sri Lanka", r"\b(?:sri\s+lanka|colombo|kandy|galle)\b|\.lk\b"),
+    ("Singapore", r"\b(?:singapore|sg\b|sgd|foundit\.sg|jobstreet\.com\.sg)\b|\.sg\b"),
+    ("Indonesia", r"\b(?:indonesia|jakarta|bali|surabaya|bandung|tangerang|bekasi|eka\s+hospital)\b|\.id\b"),
+    ("United Kingdom", r"\b(?:united\s+kingdom|london|manchester|edinburgh|birmingham|bristol|uk\b)\b|\.co\.uk\b"),
+    ("the United Arab Emirates", r"\b(?:united\s+arab\s+emirates|dubai|abu\s+dhabi|uae\b)\b|\.ae\b"),
+    ("the United States", r"\b(?:united\s+states|usa\b|new\s+york|san\s+francisco|seattle|austin|boston|chicago|california)\b"),
+    ("Australia", r"\b(?:australia|sydney|melbourne|brisbane|perth|adelaide)\b|\.com\.au\b"),
+    ("Germany", r"\b(?:germany|berlin|munich|frankfurt|hamburg)\b|\.de\b"),
+    ("the Netherlands", r"\b(?:netherlands|amsterdam|rotterdam|utrecht|eindhoven)\b|\.nl\b"),
+    ("Canada", r"\b(?:canada|toronto|vancouver|montreal|ottawa|calgary)\b|\.ca\b"),
+    ("Malaysia", r"\b(?:malaysia|kuala\s+lumpur|penang|cyberjaya|selangor)\b|\.com\.my\b"),
+    ("Japan", r"\b(?:japan|tokyo|osaka|kyoto)\b|\.jp\b"),
+    ("Ireland", r"\b(?:ireland|dublin|cork|galway)\b|\.ie\b"),
+    ("Sweden", r"\b(?:sweden|stockholm|gothenburg)\b|\.se\b"),
+    ("Switzerland", r"\b(?:switzerland|zurich|geneva|basel)\b|\.ch\b"),
+    ("France", r"\b(?:france|paris|lyon)\b|\.fr\b"),
+    ("New Zealand", r"\b(?:new\s+zealand|auckland|wellington)\b|\.co\.nz\b"),
+    ("India", r"\b(?:india|bengaluru|bangalore|mumbai|hyderabad|chennai|pune|delhi)\b|\.in\b"),
+    ("Hong Kong", r"\b(?:hong\s+kong)\b|\.hk\b"),
+    ("Qatar", r"\b(?:qatar|doha)\b|\.qa\b"),
+    ("Saudi Arabia", r"\b(?:saudi\s+arabia|riyadh|jeddah)\b|\.sa\b"),
+]
+
+
+def detect_candidate_country(resume: dict[str, Any]) -> str:
+    """Detect the candidate's current base country from resume.contact.location."""
+    location = str(resume.get("contact", {}).get("location", "") or "").strip()
+    if not location:
+        return ""
+    for country, pat in _COUNTRY_PATTERNS:
+        if re.search(pat, location, re.IGNORECASE):
+            return country
+    parts = [p.strip() for p in location.split(",") if p.strip()]
+    return parts[-1] if len(parts) >= 2 else ""
+
+
+def detect_target_country(jd_text: str, title: str = "", company: str = "", url: str = "") -> str:
+    """Detect the target job's country from JD text, company, title, and listing URL."""
+    haystack = f"{title}\n{company}\n{url}\n{jd_text[:3500]}"
+    best_country = ""
+    best_hits = 0
+    for country, pat in _COUNTRY_PATTERNS:
+        hits = len(re.findall(pat, haystack, re.IGNORECASE))
+        if hits > best_hits:
+            best_hits = hits
+            best_country = country
+    return best_country
+
+
+def ensure_visa_sponsorship_note(
+    cover_letter: str,
+    candidate_country: str,
+    target_country: str,
+) -> str:
+    """When applying outside the candidate's base country, explicitly note current base & visa sponsorship."""
+    if not candidate_country or not target_country:
+        return cover_letter
+    if candidate_country.lower().replace("the ", "") == target_country.lower().replace("the ", ""):
+        return cover_letter
+
+    lower = cover_letter.lower()
+    if "sponsorship" in lower and candidate_country.lower() in lower:
+        return cover_letter
+
+    note = (
+        f"I am currently based in {candidate_country} and would require visa sponsorship "
+        f"upon receiving an offer to relocate to {target_country}."
+    )
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", cover_letter.strip()) if p.strip()]
+    if not paragraphs:
+        return note
+    # Insert right before the sign-off ("Sincerely, ...") if present, otherwise append cleanly.
+    if re.match(r"^(?:sincerely|best\s+regards|kind\s+regards|regards|warm\s+regards)\b", paragraphs[-1], re.IGNORECASE):
+        paragraphs.insert(-1, note)
+    else:
+        paragraphs.append(note)
+    return "\n\n".join(paragraphs)
+
+
+def _strip_leading_salutation(text: str) -> str:
+    cleaned = text.strip()
+    cleaned = re.sub(r"^dear\s+[^,\n]{1,60}[,:]\s*(?:\n+\s*)?", "", cleaned, flags=re.IGNORECASE)
+    return cleaned.strip()
+
+
 def _build_deterministic_cover_letter(
     master_resume: dict[str, Any],
     company: str,
     title: str,
     matched_keywords: list[str],
+    candidate_country: str = "",
+    target_country: str = "",
 ) -> str:
     """Generate a crisp, factual 3-paragraph cover letter from real resume entries only."""
     contact = master_resume.get("contact", {})
@@ -657,7 +745,8 @@ def _build_deterministic_cover_letter(
         f"for the {title} position. Thank you for your time and consideration.\n\n"
         f"Sincerely,\n{name}"
     )
-    return sanitize_prose(f"{p1}\n\n{p2}\n\n{p3}").replace("\n \n", "\n\n")
+    letter = sanitize_prose(f"{p1}\n\n{p2}\n\n{p3}").replace("\n \n", "\n\n")
+    return ensure_visa_sponsorship_note(letter, candidate_country, target_country)
 
 
 def _extract_json_object(raw: str) -> dict[str, Any]:
@@ -688,6 +777,8 @@ def _enforce_resume_integrity(
     title: str,
     company: str,
     matched_keywords: list[str],
+    candidate_country: str = "",
+    target_country: str = "",
 ) -> tuple[dict[str, Any], str, list[str]]:
     """Apply LLM suggestions strictly inside verified guardrails; reject fabricated facts/metrics."""
     tailored = copy.deepcopy(master_resume)
@@ -756,18 +847,22 @@ def _enforce_resume_integrity(
     # 4. Cover letter
     raw_cl = llm_payload.get("cover_letter")
     if isinstance(raw_cl, str) and 120 <= len(raw_cl.strip()) <= 2600:
-        candidate_cl = sanitize_prose(raw_cl).replace("\r\n", "\n")
+        candidate_cl = _strip_leading_salutation(sanitize_prose(raw_cl).replace("\r\n", "\n"))
         master_numbers = _extract_numbers(resume_to_plain_text(master_resume))
         invented_cl_nums = _extract_numbers(candidate_cl) - master_numbers
         if invented_cl_nums:
             warnings.append(
                 f"Replaced cover letter containing unverified numbers ({', '.join(sorted(invented_cl_nums))})."
             )
-            cover_letter = _build_deterministic_cover_letter(master_resume, company, title, matched_keywords)
+            cover_letter = _build_deterministic_cover_letter(
+                master_resume, company, title, matched_keywords, candidate_country, target_country
+            )
         else:
-            cover_letter = candidate_cl
+            cover_letter = ensure_visa_sponsorship_note(candidate_cl, candidate_country, target_country)
     else:
-        cover_letter = _build_deterministic_cover_letter(master_resume, company, title, matched_keywords)
+        cover_letter = _build_deterministic_cover_letter(
+            master_resume, company, title, matched_keywords, candidate_country, target_country
+        )
 
     return tailored, cover_letter, warnings
 
@@ -779,12 +874,24 @@ def _call_ollama(
     company: str,
     matched_keywords: list[str],
     missing_keywords: list[str],
+    candidate_country: str = "",
+    target_country: str = "",
 ) -> dict[str, Any]:
     """Query local Ollama /api/chat with strict JSON output and low temperature."""
     ollama_manager.ensure_server_running(timeout_seconds=5.0)
+    sponsorship_rule = ""
+    if (
+        candidate_country
+        and target_country
+        and candidate_country.lower().replace("the ", "") != target_country.lower().replace("the ", "")
+    ):
+        sponsorship_rule = (
+            f"\n7. In the cover letter, clearly mention that the candidate is currently based in "
+            f"{candidate_country} and would require visa sponsorship upon receiving an offer to relocate to {target_country}."
+        )
     system_prompt = (
         "You are a precise technical resume editor. Rewrite ONLY the summary, refine/reorder "
-        "existing experience bullets, and draft a concise 3-paragraph cover letter.\n"
+        "existing experience bullets, and draft a concise 3-paragraph cover letter (do NOT include a 'Dear ...' salutation line).\n"
         "STRICT RULES:\n"
         "1. NEVER invent companies, degrees, job titles, dates, certifications, or new numbers/metrics.\n"
         "2. Keep the exact same number of bullets per experience role.\n"
@@ -794,6 +901,7 @@ def _call_ollama(
         "5. Only reference missing keywords if they genuinely relate to the candidate's existing work.\n"
         "6. Output ONLY valid JSON with keys: "
         '{"summary": string, "experience_bullets": string[][], "cover_letter": string}.'
+        + sponsorship_rule
     )
 
     condensed_resume = {
@@ -849,9 +957,12 @@ def tailor_and_score(
     jd_text: str,
     title: str,
     company: str,
+    url: str = "",
 ) -> dict[str, Any]:
     """Score master resume, tailor via Ollama (with grounded fallback), enforce integrity, and re-score."""
     jd_keywords = extract_keywords(jd_text)
+    candidate_country = detect_candidate_country(master_resume)
+    target_country = detect_target_country(jd_text, title=title, company=company, url=url)
     before_text = resume_to_plain_text(master_resume)
     ats_before, matched_before, missing_before = score_resume_against_jd(
         before_text, jd_text, jd_keywords=jd_keywords
@@ -868,6 +979,8 @@ def tailor_and_score(
             company=company,
             matched_keywords=matched_before,
             missing_keywords=missing_before,
+            candidate_country=candidate_country,
+            target_country=target_country,
         )
         tailored_resume, cover_letter_text, integrity_warnings = _enforce_resume_integrity(
             master_resume=master_resume,
@@ -877,6 +990,8 @@ def tailor_and_score(
             title=title,
             company=company,
             matched_keywords=matched_before,
+            candidate_country=candidate_country,
+            target_country=target_country,
         )
         warnings.extend(integrity_warnings)
     except Exception as exc:
@@ -892,7 +1007,12 @@ def tailor_and_score(
         for role in tailored_resume.get("experience", []):
             role["bullets"] = _reorder_bullets_for_jd(list(role.get("bullets", [])), jd_keywords, jd_text)
         cover_letter_text = _build_deterministic_cover_letter(
-            master_resume, company, title, matched_before
+            master_resume,
+            company,
+            title,
+            matched_before,
+            candidate_country=candidate_country,
+            target_country=target_country,
         )
 
     after_text = resume_to_plain_text(tailored_resume)

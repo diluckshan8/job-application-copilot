@@ -159,6 +159,7 @@ def analyze_and_tailor(payload: TailorRequest) -> TailorResponse:
         jd_text=payload.jd_text.strip(),
         title=payload.title.strip(),
         company=payload.company.strip(),
+        url=payload.url.strip(),
     )
 
     tailored_resume: dict[str, Any] = result["tailored_resume"]
