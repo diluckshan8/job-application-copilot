@@ -847,26 +847,54 @@ el.gmailDraftBtn.addEventListener("click", async () => {
       );
     } else {
       showStatus("Creating Gmail Draft via local OAuth backend...");
-      const draft = await fetchJsonWithDeadline(
-        `${API_BASE}/create-gmail-draft`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            recipient_email: recipient,
-            subject,
-            cover_letter_body: lastTailorResult.cover_letter_text,
-            resume_pdf_filename: lastTailorResult.resume_pdf_filename,
-            cover_letter_pdf_filename: lastTailorResult.cover_letter_pdf_filename,
-            application_id: lastTailorResult.application_id,
-          }),
-        },
-        90000
-      );
-      el.draftUrlLink.href = draft.draft_url;
-      el.draftResult.hidden = false;
-      await loadApplications();
-      showStatus(`Gmail Draft created (${draft.draft_id || "ready"}). Review and send from Gmail Drafts.`);
+      try {
+        const draft = await fetchJsonWithDeadline(
+          `${API_BASE}/create-gmail-draft`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              recipient_email: recipient,
+              subject,
+              cover_letter_body: lastTailorResult.cover_letter_text,
+              resume_pdf_filename: lastTailorResult.resume_pdf_filename,
+              cover_letter_pdf_filename: lastTailorResult.cover_letter_pdf_filename,
+              application_id: lastTailorResult.application_id,
+            }),
+          },
+          90000
+        );
+        el.draftUrlLink.href = draft.draft_url;
+        el.draftResult.hidden = false;
+        await loadApplications();
+        showStatus(`Gmail Draft created (${draft.draft_id || "ready"}). Review and send from Gmail Drafts.`);
+      } catch (apiErr) {
+        if (!/credentials\.json|OAuth2/i.test(String(apiErr?.message || ""))) {
+          throw apiErr;
+        }
+        // Fallback cleanly when Google Cloud OAuth credentials.json is not configured:
+        // download both backend-generated PDFs and open a pre-filled Gmail Compose tab.
+        const [rResp, cResp] = await Promise.all([
+          lastTailorResult.resume_pdf_url ? fetch(lastTailorResult.resume_pdf_url) : null,
+          lastTailorResult.cover_letter_pdf_url ? fetch(lastTailorResult.cover_letter_pdf_url) : null,
+        ]);
+        const resumeBlob = rResp?.ok ? await rResp.blob() : null;
+        const clBlob = cResp?.ok ? await cResp.blob() : null;
+        const draft = openGmailDraftWithDownloads({
+          recipientEmail: recipient,
+          subject,
+          coverLetterBody: lastTailorResult.cover_letter_text,
+          resumeBlob,
+          resumeFilename: lastTailorResult.resume_pdf_filename,
+          coverLetterBlob: clBlob,
+          coverLetterFilename: lastTailorResult.cover_letter_pdf_filename,
+        });
+        el.draftUrlLink.href = draft.draft_url;
+        el.draftResult.hidden = false;
+        showStatus(
+          "Gmail OAuth credentials.json not configured — downloaded both PDFs and opened pre-filled Gmail Compose instead."
+        );
+      }
     }
   } catch (err) {
     showStatus(`Gmail Draft failed: ${err.message}`);
